@@ -64,6 +64,10 @@ export function isGoogleHost(host) {
   return h.endsWith('google-analytics.com') || h.endsWith('analytics.google.com');
 }
 
+export function isSignalsHost(host) {
+  return (host || '').toLowerCase() === 'stats.g.doubleclick.net';
+}
+
 // A GA4 POST can carry MORE THAN ONE event: the body is newline-delimited, one
 // urlencoded parameter set per event, while the query string holds only what all
 // of them share. Parsing such a body as a single form data set glues the next
@@ -82,7 +86,7 @@ export function splitGa4BodyLines(postData) {
 // `pageUrl` is the inspected page's real URL (from the panel) — the only trusted
 // source for the first-party call; absent under `node --test` unless a test
 // supplies it.
-// transport: 'standard' | 'first-party' | 'unknown' | 'stape-b64' | 'custom-path'
+// transport: 'standard' | 'signals' | 'first-party' | 'unknown' | 'stape-b64' | 'custom-path'
 export function parseGa4Request(url, postData, pageUrl) {
   let host = '', pathname = '', parsedUrl = null;
   try { parsedUrl = new URL(url); host = parsedUrl.host; pathname = parsedUrl.pathname; }
@@ -94,6 +98,10 @@ export function parseGa4Request(url, postData, pageUrl) {
 
   if (isGoogleHost(host) && pathname.includes('/g/collect')) {
     transport = 'standard';
+  } else if (isSignalsHost(host) && pathname.includes('/g/collect')) {
+    // The GA4 tag's Google Signals ping (no `en`), not an event. Without this
+    // branch it fell into the first-party/unknown path and showed "(no event name)".
+    transport = 'signals';
   } else {
     const decoded = tryDecodeCustomLoader(url);
     if (decoded && decoded.kind === 'skip') return null; // gtag/js loader, no event
