@@ -26,7 +26,7 @@ Nur die URL ist noetig. Alles andere ergibt sich:
 
 Wenn erkennbar ein Shop (oder User sagt es): Frage ob E-Commerce-Pfad gewuenscht ist.
 
-- **Ja** -> `--ecom` (interaktiv, der User navigiert selbst durch den Shop)
+- **Ja** -> `--ecom` (interaktiv, der User navigiert selbst durch den Shop; Seiten in neuen Tabs werden mitverfolgt, der Schritt laesst sich dort abschliessen)
 - **Nein** -> nur Consent-Check
 
 Im Zweifelsfall: einfach ohne `--ecom` starten. E-Commerce kann beim naechsten Lauf ergaenzt werden.

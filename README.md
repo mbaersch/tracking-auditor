@@ -197,6 +197,8 @@ Mit `--ecom` laeuft der E-Commerce-Pfad ohne Vorbereitung. Du navigierst selbst,
 | Warenkorb | Navigate | Zum Warenkorb surfen, "Schritt abschliessen" klicken |
 | Checkout | Navigate | Zum Checkout surfen, "Schritt abschliessen" klicken |
 
+Oeffnet sich eine Seite in einem neuen Tab (Link mit `target="_blank"` oder per Strg-/Mittelklick), erscheint die Schritt-Card auch dort. Wird der Schritt im neuen Tab abgeschlossen, verfolgt der Audit ab dann diesen Tab weiter.
+
 ![E-Commerce Schritt: Add-to-Cart Bereit](images/ecom-step-atc-ready.png)
 
 ![E-Commerce Schritt: Klick-Erkennung](images/ecom-step-atc-waiting.png)
