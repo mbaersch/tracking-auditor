@@ -18,6 +18,8 @@ Vier öffentliche Werkzeuge erkennen dieselben Tracking-Dienste, jedes mit eigen
 ## Absicht gegen Lücke
 Werkzeuge lassen Varianten zum Teil absichtlich aus, um Rauschen zu vermeiden, zum Beispiel TikTok `pixel/act` oder `ccm/s/collect` im Parser. Eine fehlende Erkennung ist erst eine Lücke, wenn weder Code noch Kommentar noch Test eine Absicht zeigen. Absichten stehen mit Begründung in `abgleich/erwartet.json` und erscheinen in der Ausgabe als „– (Absicht)“.
 
+Seznam SEM erkennt vorerst nur der Auditor, und zwar an der URL. Die Referenzen beruhen auf mitgeschnittenen Live-Requests mit synthetischen IDs und `example.com`. Extension-Parser, Validator und Stage decken SEM noch nicht ab; `erwartet.json` hält diesen eingeschränkten Umfang fest. Die Event-Namen stehen bei SEM im POST-Body und werden hier noch nicht ausgewertet.
+
 Transportformate wie der Stape Data Client sind keine Dienste. Sie werden höchstens als Hinweis gemeldet. JSON Client und walkerOS werden nicht erkannt: Ihr Format ist frei wählbar, eine Erkennung bliebe lückenhaft.
 
 ## Prüfen

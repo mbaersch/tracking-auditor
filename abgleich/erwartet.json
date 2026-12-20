@@ -253,5 +253,35 @@
    "wert": "–",
    "grund": "Regel im Projekt (zufaellige Subdomain), Body-Format im Dienstprofil JENTIS"
   }
+ },
+ "seznam-sem-script": {
+  "auditor": "seznam-sem",
+  "parser": {
+   "wert": "–",
+   "grund": "nur URL-Praesenz im Auditor; noch kein SEM-Parser in der Extension"
+  },
+  "validator": {
+   "wert": "–",
+   "grund": "SEM noch nicht abgedeckt; nur Praesenz im Auditor"
+  },
+  "stage": {
+   "wert": "–",
+   "grund": "SEM noch nicht abgedeckt; keine Stage-Regel"
+  }
+ },
+ "seznam-sem-pageview": {
+  "auditor": "seznam-sem",
+  "parser": {
+   "wert": "–",
+   "grund": "nur URL-Praesenz im Auditor; noch kein SEM-Parser in der Extension"
+  },
+  "validator": {
+   "wert": "–",
+   "grund": "SEM noch nicht abgedeckt; nur Praesenz im Auditor"
+  },
+  "stage": {
+   "wert": "–",
+   "grund": "SEM noch nicht abgedeckt; keine Stage-Regel"
+  }
  }
 }
