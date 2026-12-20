@@ -2049,7 +2049,7 @@ if (isMainModule) (async () => {
   console.log('\nPhase 1: Pre-Consent...');
 
   const browser1 = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
-  const context1 = await browser1.newContext();
+  const context1 = await browser1.newContext({ viewport: null });
   if (presetCookies.length) await context1.addCookies(presetCookies.map(c => ({ ...c, url })));
   const page1 = await context1.newPage();
 
@@ -2500,7 +2500,7 @@ if (isMainModule) (async () => {
   console.log('\nPhase 4: Post-Reject (neuer Browser)...');
 
   const browser2 = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
-  const context2 = await browser2.newContext();
+  const context2 = await browser2.newContext({ viewport: null });
   if (presetCookies.length) await context2.addCookies(presetCookies.map(c => ({ ...c, url })));
   const page2 = await context2.newPage();
 
