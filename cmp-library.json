@@ -130,7 +130,11 @@
   "cookiefirst": {
     "name": "CookieFirst",
     "accept": "button[data-cookiefirst-action=\"accept\"]",
-    "reject": "button[data-cookiefirst-action=\"save\"]",
+    "reject": "button[data-cookiefirst-action=\"reject\"]",
+    "rejectSteps": [
+      "button[data-cookiefirst-action=\"adjust\"]",
+      "button[data-cookiefirst-action=\"save\"]"
+    ],
     "detect": [
       "[data-cookiefirst-widget]",
       ".cookiefirst-root"
