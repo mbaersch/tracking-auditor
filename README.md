@@ -132,7 +132,7 @@ Im interaktiven Modus navigierst du selbst durch den Shop. Eine schwebende Card 
 
 ## Audit-Phasen
 
-Eine rote Status Bar im Browser zeigt den aktuellen Fortschritt in Echtzeit.
+Eine rote Status Bar im Browser zeigt den aktuellen Fortschritt in Echtzeit. Verdeckt sie Elemente der Seite, laesst sie sich verschieben; beim Hover wird sie durchscheinend.
 
 ![CMP-Erkennung mit StatusBar und Dropdown](images/cmp-detection-statusbar.png)
 
