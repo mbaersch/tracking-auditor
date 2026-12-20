@@ -773,9 +773,10 @@ async function deregisterServiceWorkers(page) {
  * Set up request collection on a page. Returns a getter function for collected URLs.
  * When phase is provided, each request is tagged for HAR export.
  */
-function setupRequestCollector(page, phase = 'unknown') {
+// target: Page oder BrowserContext. Am Context landen auch Requests aus neu geoeffneten Tabs.
+function setupRequestCollector(target, phase = 'unknown') {
   const requests = [];
-  page.on('request', (req) => {
+  target.on('request', (req) => {
     requests.push({
       url: req.url(),
       method: req.method(),
@@ -785,7 +786,7 @@ function setupRequestCollector(page, phase = 'unknown') {
       startTime: Date.now(),
     });
   });
-  page.on('response', (resp) => {
+  target.on('response', (resp) => {
     const entry = requests.findLast(r => r.url === resp.url() && !r.status);
     if (entry) {
       entry.status = resp.status();
@@ -1967,9 +1968,8 @@ function generateReport(data) {
  * Collect tracking data for a single E-Commerce step.
  * Used by both automatic and interactive E-Commerce modes.
  */
-async function collectEcomStepData(page, context, step, prevCookies, prevLocalStorage, prevDataLayer, siteHost, harCollectors = []) {
-  const getStepRequests = setupRequestCollector(page, `ecom-${step.name}`);
-  harCollectors.push(getStepRequests);
+// getStepRequests muss VOR Navigation/Prompt des Schritts gestartet sein, sonst fehlen die Hits beim Seitenladen.
+async function collectEcomStepData(page, context, step, getStepRequests, prevCookies, prevLocalStorage, prevDataLayer, siteHost) {
   await waitForSettle(page, 3000);
 
   const stepDataLayer = await collectDataLayer(page);
@@ -2056,14 +2056,9 @@ if (isMainModule) (async () => {
   let getPreRequests = setupRequestCollector(page1, 'pre-consent');
   harCollectors.push(getPreRequests);
 
-  // Neu geoeffnete Tabs im selben Context (z.B. Produktseiten, die per
-  // target="_blank" oeffnen) bekommen sofort einen eigenen Request-Collector,
-  // sonst sind ihre Requests (u.a. GA4-Hits) fuer den Audit unsichtbar, weil
-  // page.on('request') strikt pro Page-Objekt gilt.
+  // Requests neuer Tabs erfassen die E-Commerce-Collectors am Context; hier nur das Log.
   context1.on('page', (newPage) => {
     console.log(`  Neuer Tab geoeffnet (${newPage.url() || 'wird geladen...'})`);
-    const getNewTabRequests = setupRequestCollector(newPage, 'new-tab');
-    harCollectors.push(getNewTabRequests);
   });
 
   let getPreResponseBodies = setupResponseBodyCollector(page1, siteHost);
@@ -2344,7 +2339,7 @@ if (isMainModule) (async () => {
           }
 
           // Collectors starten VOR dem Klick
-          const getStepRequests = setupRequestCollector(page1, `ecom-${step.name}`);
+          const getStepRequests = setupRequestCollector(context1, `ecom-${step.name}`);
           harCollectors.push(getStepRequests);
           const urlBeforeClick = page1.url();
 
@@ -2425,6 +2420,8 @@ if (isMainModule) (async () => {
 
         } else {
           // ── Navigate-Steps: User navigiert, dann bestätigt ──
+          const getStepRequests = setupRequestCollector(context1, `ecom-${step.name}`);
+          harCollectors.push(getStepRequests);
           const { action, page: navPage } = await showEcomStepPrompt(page1, step.name, i + 1, interactiveSteps.length, {}, context1);
           if (action === 'done') {
             console.log(`  Audit abgeschlossen nach Schritt ${i} von ${interactiveSteps.length}`);
@@ -2439,7 +2436,7 @@ if (isMainModule) (async () => {
 
           console.log(`  Schritt: ${step.name} (interaktiv)...`);
 
-          const result = await collectEcomStepData(page1, context1, step, prevCookies, prevLocalStorage, prevDataLayer, siteHost, harCollectors);
+          const result = await collectEcomStepData(page1, context1, step, getStepRequests, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
 
           console.log(`    dataLayer Diff: ${result.data.dataLayerDiff.length}, Requests: ${result.stepClassified.length} 3P, Cookies: +${result.data.cookiesDiff.length}`);
 
@@ -2477,6 +2474,9 @@ if (isMainModule) (async () => {
           continue;
         }
 
+        const getStepRequests = setupRequestCollector(context1, `ecom-${step.name}`);
+        harCollectors.push(getStepRequests);
+
         if (step.type === 'navigate') {
           console.log(`    → ${step.value}`);
           try {
@@ -2490,7 +2490,7 @@ if (isMainModule) (async () => {
           }
         }
 
-        const result = await collectEcomStepData(page1, context1, step, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
+        const result = await collectEcomStepData(page1, context1, step, getStepRequests, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
 
         console.log(`    dataLayer Diff: ${result.data.dataLayerDiff.length}, Requests: ${result.stepClassified.length} 3P, Cookies: +${result.data.cookiesDiff.length}`);
 
