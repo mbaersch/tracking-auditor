@@ -541,7 +541,7 @@
     "reject": null,
     "rejectSteps": [
       ".moove-gdpr-infobar-settings-btn",
-      ".moove-gdpr-modal-save-settings"
+      ".moove-gdpr-modal-reject-all"
     ],
     "detect": [
       "#moove_gdpr_cookie_info_bar",
