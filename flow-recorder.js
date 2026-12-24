@@ -87,7 +87,6 @@ function setupRequestCollector(page) {
   return {
     getAll: () => [...requests],
     setPhase: (phase) => { currentPhase = phase; reached.add(phase); },
-    getPhase: () => currentPhase,
     getReached: () => [...reached],
   };
 }
@@ -104,7 +103,8 @@ async function exposeFlowControls(page, collector) {
     console.log(`  Phase -> ${phaseId}`);
   });
   await page.exposeFunction('__flowFinish', () => resolveFinish(Date.now()));
-  return finishPromise;
+  // Im Objekt: ein nacktes Promise wuerde das await des Aufrufers bis zum Finish-Klick aufhalten.
+  return { finishPromise };
 }
 
 // Das Overlay-DOM per addInitScript bei JEDER Navigation automatisch aufbauen
@@ -142,10 +142,11 @@ async function installOverlay(page, meta) {
       card.id = '__flow-card';
       card.innerHTML =
         '<div id="__flow-title">Flow-Recorder</div>' +
-        '<div id="__flow-sub">' + meta.label + ' &middot; ' + meta.host + '</div>' +
+        '<div id="__flow-sub"></div>' +
         '<div id="__flow-cur">Phase: <b id="__flow-curval">start</b></div>' +
         '<div id="__flow-btns"></div>' +
         '<button id="__flow-fin">Aufnahme beenden</button>';
+      card.querySelector('#__flow-sub').textContent = meta.label + ' \u00b7 ' + meta.host;
       document.body.appendChild(card);
 
       const btnWrap = card.querySelector('#__flow-btns');
@@ -228,7 +229,7 @@ async function main() {
   try {
     // Reihenfolge wichtig: Controls exposen + Overlay-InitScript setzen VOR goto,
     // damit das Overlay schon beim ersten Load erscheint und ueber Navigationen bleibt.
-    const finishPromise = await exposeFlowControls(page, collector);
+    const { finishPromise } = await exposeFlowControls(page, collector);
     await installOverlay(page, overlayMeta);
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
 
