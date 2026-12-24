@@ -34,18 +34,14 @@ import {
   showConsentCard, removeConsentCard,
 } from './browser-ui.js';
 import {
-  getHostname, getSiteDomain, truncate,
-  matchRequest, deduplicateMatches, detectSSTFromUrls, detectSSTFromStape, extractConsentModeParams,
-  extractUetConsentParams,
-  extractStapeFindings, extractStapeMatches, extractFirstPartyCollectMatches,
-  extractTaggrsTransports,
-  extractDataClientTransports,
+  getHostname, getSiteDomain, truncate, matchRequest, analyzeRequests, mergeSST,
 } from './lib/tracking-classify.js';
 import { rejectMode, directRejectSelector } from './lib/cmp.js';
 import { createCollector } from './lib/collector.js';
 import { consentTransition, fullyGranted, withGcs } from './lib/consent-mode.js';
 import { buildHAR } from './lib/har.js';
 import { openPage } from './lib/page-load.js';
+import { blockedByCSP, blockedTrackers } from './lib/csp.js';
 import { parseOpenAiRequest, isOpenAiSdkHost } from './pii-lib/openai.js';
 import {
   newServiceMap, collectServiceRecords, formatServiceTable, enhancedConversionsFrom, remarketingFrom,
@@ -154,9 +150,7 @@ function resolveUrl(base, relative) {
 function detectMetaSetup(fullRequests, cookies, siteHost) {
   const siteDomain = getSiteDomain(siteHost);
 
-  const hasBrowserPixel = fullRequests.some(r =>
-    r.url.includes('connect.facebook.net')
-  );
+  const hasBrowserPixel = fullRequests.some(r => matchRequest(r.url, siteHost)?.key === 'meta-pixel');
 
   // CAPI-Events sind POST-Beacons. Nur "/events" im Pfad matcht sonst auch einen
   // redaktionellen /events/-Bereich (Veranstaltungskalender = GET-Navigation) und
@@ -164,9 +158,7 @@ function detectMetaSetup(fullRequests, cookies, siteHost) {
   const hasFirstPartyEvents = fullRequests.some(r => {
     if (r.method !== 'POST') return false;
     try {
-      const u = new URL(r.url);
-      return getSiteDomain(r.url) === siteDomain &&
-             u.pathname.includes('/events');
+      return getSiteDomain(r.url) === siteDomain && /\/events(\/|$)/.test(new URL(r.url).pathname);
     } catch { return false; }
   });
 
@@ -284,24 +276,18 @@ function analyzeOpenAiPixel(fullRequests, openai) {
  * @param {string} siteHost - site URL for domain comparison
  * @param {object} deepAnalysis - reportData.deepAnalysis (mutated)
  */
-async function analyzeRequestPayloads(fullRequests, cookies, siteHost, deepAnalysis) {
-  // 1. Stape transport decode
-  const { transports, decodedRequests } = extractStapeFindings(fullRequests);
-  for (const t of transports) {
-    if (!deepAnalysis.stapeTransports.some(s => s.host === t.host)) {
-      deepAnalysis.stapeTransports.push(t);
-    }
-  }
+async function analyzeRequestPayloads(requests, cookies, siteHost, deepAnalysis) {
+  const { sent: fullRequests, stape: { transports, decodedRequests }, taggrs, dataClient } = analyzeRequests(requests, siteHost);
 
-  // 1b. TAGGRS transport fingerprint (AES-verschluesselt -> nur Existenz, kein Decrypt)
-  for (const t of extractTaggrsTransports(fullRequests)) {
-    if (!deepAnalysis.taggrsTransports.some(s => s.host === t.host)) {
-      deepAnalysis.taggrsTransports.push(t);
-    }
-  }
+  // 1. Transporte (Stape dekodiert, TAGGRS nur als Existenznachweis)
+  const addHosts = (list, found) => {
+    for (const t of found) if (!list.some(s => s.host === t.host)) list.push(t);
+  };
+  addHosts(deepAnalysis.stapeTransports, transports);
+  addHosts(deepAnalysis.taggrsTransports, taggrs);
 
-  // 1c. Stape Data Client: eigenes Format, nur als Hinweis (kein Dienst)
-  for (const t of extractDataClientTransports(fullRequests)) {
+  // Stape Data Client: eigenes Format, nur als Hinweis (kein Dienst)
+  for (const t of dataClient) {
     const known = deepAnalysis.dataClientTransports.find(s => s.host === t.host && s.path === t.path);
     if (!known) deepAnalysis.dataClientTransports.push(t);
     else for (const e of t.events) if (!known.events.includes(e)) known.events.push(e);
@@ -340,7 +326,7 @@ async function analyzeRequestPayloads(fullRequests, cookies, siteHost, deepAnaly
   }
 
   // 5./6. Events, Werte, Nutzerdaten und Consent je Dienst ueber die pii-lib-Parser.
-  // Nur die Original-Requests: GA4 dekodiert den Stape-Tunnel selbst, die synthetischen
+  // Nur die Original-Requests: requestRecords() loest Tunnel selbst auf, die synthetischen
   // URLs wuerden jeden getunnelten Hit doppelt zaehlen.
   const records = (await collectServiceRecords(fullRequests, siteHost, deepAnalysis.services)).flat();
   if (!deepAnalysis.features.enhancedConversions) {
@@ -348,9 +334,12 @@ async function analyzeRequestPayloads(fullRequests, cookies, siteHost, deepAnaly
   }
   deepAnalysis.features.remarketing.push(...remarketingFrom(records));
 
-  // 7. Meta Setup (once, uses all requests + cookies)
-  if (!deepAnalysis.features.metaSetup) {
-    deepAnalysis.features.metaSetup = detectMetaSetup(allRequests, cookies, siteHost);
+  // 7. Meta Setup: ueber alle Phasen, denn vor dem Consent ist oft erst ein Teil zu sehen
+  const meta = detectMetaSetup(allRequests, cookies, siteHost);
+  if (meta) {
+    const known = deepAnalysis.features.metaSetup;
+    for (const k of Object.keys(meta)) meta[k] = meta[k] || !!known?.[k];
+    deepAnalysis.features.metaSetup = meta;
   }
 
   // 8. OpenAI Ads Pixel -- die Original-Requests, nicht allRequests: die Events
@@ -361,85 +350,27 @@ async function analyzeRequestPayloads(fullRequests, cookies, siteHost, deepAnaly
 // ── Server-Side Tagging Detection ────────────────────────────────────────────
 
 /**
- * Scan first-party JS response bodies for GTM/gtag fingerprints.
- * Skips files already identified as loaders by URL pattern.
+ * Findet GTM-/gtag-Container, die unter eigenem Namen von der eigenen Domain kommen.
+ * Merkmal ist der Container-Code selbst: Dateien, die Google nur erwaehnen (Snippets,
+ * Plugin-Konfigurationen), laden von dort und sind kein Custom Loader.
  */
-function detectSSTFromResponseBodies(responseBodies) {
+export function detectSSTFromResponseBodies(responseBodies) {
   const results = [];
-  // Ohne i-Flag und mit \b: sonst matchen Woerter wie "Tracking-Zustimmungsabfrage" (g-Z...) als ID.
-  const gtmIdRe = /\bGTM-[A-Z0-9]{4,}\b/g;
-  const gTagIdRe = /\bG-[A-Z0-9]{5,}\b/g;
-
   for (const { url, body } of responseBodies) {
-    if (!body) continue;
+    if (!body || !body.includes('google_tag_manager') || !/"macros"\s*:\s*\[/.test(body)) continue;
+    // Bekannte Loader-Pfade erkennt schon detectSSTFromUrls.
+    try { if (/\/(gtm\.js|gtag\/js)/.test(new URL(url).pathname)) continue; } catch { continue; }
 
-    // Skip known loader URLs
-    try {
-      const u = new URL(url);
-      if (u.pathname.includes('/gtm.js') || u.pathname.includes('/gtag/js')) continue;
-    } catch { continue; }
-
+    // Ohne i-Flag und mit \b: sonst matchen Woerter wie "Tracking-Zustimmungsabfrage" (g-Z...) als ID.
+    const ids = (re) => [...new Set(body.match(re) || [])];
+    const gtm = ids(/\bGTM-[A-Z0-9]{4,}\b/g);
+    const gtag = ids(/\bG-[A-Z0-9]{5,}\b/g);
     const fingerprints = [];
-    // Standard-Snippets in eigenen JS-Dateien laden von Google, sind also kein Custom Loader.
-    const hasStandardGtmSnippet = body.includes('googletagmanager.com/gtm.js?id=');
-    const hasStandardGtagSnippet = body.includes('googletagmanager.com/gtag/js?id=');
-    const hasGtmRef = body.includes('googletagmanager') && !hasStandardGtmSnippet;
-    const hasGtagCall = body.includes('gtag(') && !hasStandardGtagSnippet;
-
-    if (hasGtmRef) {
-      const ids = [...body.matchAll(gtmIdRe)].map(m => m[0].toUpperCase());
-      const unique = [...new Set(ids)];
-      if (unique.length > 0) {
-        fingerprints.push({ type: 'GTM Container Code', ids: unique });
-      }
-    }
-
-    if (hasGtagCall) {
-      const ids = [...body.matchAll(gTagIdRe)].map(m => m[0].toUpperCase());
-      const unique = [...new Set(ids)];
-      if (unique.length > 0) {
-        fingerprints.push({ type: 'gtag Code', ids: unique });
-      }
-    }
-
-    if (fingerprints.length > 0) {
-      results.push({ url, fingerprints });
-    }
+    if (gtm.length) fingerprints.push({ type: 'GTM Container Code', ids: gtm });
+    else if (gtag.length) fingerprints.push({ type: 'gtag Code', ids: gtag });
+    if (fingerprints.length) results.push({ url, fingerprints });
   }
-
   return results;
-}
-
-/**
- * Merge SST results from multiple phases (deduplicated).
- */
-function mergeSST(...sstResults) {
-  const containers = new Set();
-  const measurementIds = new Set();
-  const loaderMap = new Map();
-  const collectMap = new Map();
-
-  for (const r of sstResults) {
-    if (!r) continue;
-    for (const c of r.containers) containers.add(c);
-    for (const m of r.measurementIds) measurementIds.add(m);
-    for (const l of r.loaders) {
-      const key = `${l.type}|${l.host}|${l.id}`;
-      if (!loaderMap.has(key)) loaderMap.set(key, l);
-    }
-    for (const e of r.collectEndpoints) {
-      const key = `${e.host}|${e.tid}`;
-      if (!collectMap.has(key)) collectMap.set(key, e);
-    }
-  }
-
-  return {
-    containers,
-    measurementIds,
-    loaders: [...loaderMap.values()],
-    collectEndpoints: [...collectMap.values()],
-    customLoaders: [],
-  };
 }
 
 /**
@@ -780,20 +711,9 @@ async function deregisterServiceWorkers(page) {
   } catch { /* ignore */ }
 }
 
-/**
- * Ordnet die Requests einer Phase den bekannten Trackern zu, direkt und getunnelt
- * (Stape, eigene Domain). `classified` sind nur die direkten Third-Party-Treffer.
- */
-function classifyRequests(requests, siteHost) {
-  const urls = requests.map(r => r.url);
-  const classified = urls.map(u => matchRequest(u, siteHost)).filter(Boolean);
-  const trackers = deduplicateMatches([
-    ...classified,
-    ...(noPayloadAnalysis ? [] : extractStapeMatches(requests, siteHost)),
-    ...extractFirstPartyCollectMatches(urls, siteHost),
-  ]);
-  return { urls, classified, trackers };
-}
+/** Auswertung einer Phase; ohne Payload-Analyse bleiben getunnelte Hits aussen vor. */
+const analyzePhase = (requests, siteHost) =>
+  analyzeRequests(requests, siteHost, { decodeTunnels: !noPayloadAnalysis });
 
 /**
  * Sammelt den Zustand nach einer Consent-Entscheidung -- identisch fuer Phase 2
@@ -803,16 +723,16 @@ function classifyRequests(requests, siteHost) {
  *
  * @param {object} baseline - { dataLayer, cookies, localStorage } aus der Pre-Consent-Phase
  * @param {object[]} requests - Requests der Phase aus dem Collector
- * @returns {Promise<object>} Rohwerte + Diffs: { dataLayer, dataLayerDiff, urls,
- *   classified, trackers, cookies, localStorage, cookiesDiff, localStorageDiff }
+ * @returns {Promise<object>} Rohwerte + Diffs: { dataLayer, dataLayerDiff, analysis,
+ *   cookies, localStorage, cookiesDiff, localStorageDiff }
  */
 async function collectPostConsentState(page, context, siteHost, requests, baseline) {
   const dataLayer = await collectDataLayer(page);
   const dataLayerDiff = diffDataLayer(baseline.dataLayer, dataLayer);
   console.log(`  dataLayer Diff: ${dataLayerDiff.length} neue Eintraege`);
 
-  const { urls, classified, trackers } = classifyRequests(requests, siteHost);
-  console.log(`  Neue Requests: ${urls.length} total, ${classified.length} third-party`);
+  const analysis = analyzePhase(requests, siteHost);
+  console.log(`  Neue Requests: ${analysis.sent.length} total, ${analysis.thirdParty.length} third-party`);
 
   const cookies = await collectCookies(context);
   const localStorage = await collectLocalStorage(page);
@@ -820,7 +740,7 @@ async function collectPostConsentState(page, context, siteHost, requests, baseli
   const localStorageDiff = diffLocalStorage(baseline.localStorage, localStorage);
   console.log(`  Neue Cookies: ${cookiesDiff.length}, Neue localStorage Keys: ${Object.keys(localStorageDiff).length}`);
 
-  return { dataLayer, dataLayerDiff, urls, classified, trackers, cookies, localStorage, cookiesDiff, localStorageDiff };
+  return { dataLayer, dataLayerDiff, analysis, cookies, localStorage, cookiesDiff, localStorageDiff };
 }
 
 /**
@@ -845,7 +765,7 @@ function setupResponseBodyCollector(page, siteHost) {
 
     const bodyPromise = response.body()
       .then(buf => {
-        if (buf.length > 500 * 1024) return null; // skip >500KB
+        if (buf.length > 3 * 1024 * 1024) return null; // grosse Container liegen ueber 500 KB
         return { url: reqUrl, body: buf.toString('utf-8') };
       })
       .catch(() => null);
@@ -866,17 +786,17 @@ function setupResponseBodyCollector(page, siteHost) {
  */
 async function setupCSPViolationCollector(page) {
   const violations = [];
-  await page.exposeFunction('__reportCSPViolation', (blockedURI, violatedDirective, effectiveDirective) => {
-    violations.push({ blockedURI, violatedDirective, effectiveDirective });
+  await page.exposeFunction('__reportCSPViolation', (violation) => {
+    violations.push(violation);
   });
   await page.addInitScript(() => {
     document.addEventListener('securitypolicyviolation', (e) => {
       try {
-        window.__reportCSPViolation(
-          e.blockedURI || '',
-          e.violatedDirective || '',
-          e.effectiveDirective || '',
-        );
+        window.__reportCSPViolation({
+          blockedURI: e.blockedURI || '',
+          effectiveDirective: e.effectiveDirective || '',
+          disposition: e.disposition,
+        });
       } catch { /* page context may be torn down */ }
     });
   });
@@ -1192,22 +1112,19 @@ function formatSSTSection(sstData) {
   return md;
 }
 
-function formatCSPViolationsSection(violations) {
-  if (!violations || violations.length === 0) return '';
+const CSP_KEYWORD_LABELS = { inline: 'Inline-Skript (z.B. GTM-Snippet)', eval: 'eval (z.B. Custom JavaScript im GTM)' };
+
+function formatCSPViolationsSection(blocked) {
+  if (!blocked || blocked.length === 0) return '';
 
   let md = '## CSP-Blockaden\n\n';
   md += '| Blockierte Ressource | Direktive |\n';
   md += '|----------------------|-----------|\n';
-
-  for (const v of violations) {
-    const match = matchRequest(v.blockedURI, 'csp-check.invalid');
-    const vendor = match ? (match.product || match.vendor) : 'Unbekannt';
-    const vendorLabel = vendor && vendor !== 'Sonstige Third-Party' ? ` (${vendor})` : '';
-    md += `| ${v.blockedURI}${vendorLabel} | ${v.effectiveDirective} |\n`;
+  for (const v of blocked) {
+    const label = CSP_KEYWORD_LABELS[v.blockedURI] || v.blockedURI;
+    md += `| ${label}${v.tracker ? ` (${v.tracker.product})` : ''} | ${v.effectiveDirective} |\n`;
   }
-  md += '\n';
-
-  return md;
+  return md + '\n';
 }
 
 function formatTrackingFeaturesSection(deepAnalysis) {
@@ -1637,8 +1554,9 @@ function generateTLDR(data) {
     const da = data.deepAnalysis;
 
     // CSP Violations
-    if (da.cspViolations.length > 0) {
-      md += `**⚠ CSP blockiert ${da.cspViolations.length} Tracking-Request${da.cspViolations.length > 1 ? 's' : ''}**\n\n`;
+    const blocked = blockedTrackers(da.cspViolations);
+    if (blocked.length > 0) {
+      md += `**⚠ CSP blockiert Tracking:** ${blocked.join(', ')}\n\n`;
     }
 
     // Enhanced Conversions
@@ -1931,8 +1849,7 @@ async function collectEcomStepData(page, context, step, collector, prevCookies, 
   const stepDataLayerDiff = diffDataLayer(stepBaseline, stepDataLayer);
 
   const stepFullRequests = collector.getByPhase(ecomPhase(step));
-  const { urls, classified: stepClassified, trackers: stepTrackers } = classifyRequests(stepFullRequests, siteHost);
-  const stepConsentMode = extractConsentModeParams(urls);
+  const analysis = analyzePhase(stepFullRequests, siteHost);
 
   const stepCookies = await collectCookies(context);
   const stepLocalStorage = await collectLocalStorage(page);
@@ -1943,15 +1860,15 @@ async function collectEcomStepData(page, context, step, collector, prevCookies, 
     data: {
       name: step.name,
       dataLayerDiff: stepDataLayerDiff,
-      trackers: stepTrackers,
-      consentMode: stepConsentMode,
+      trackers: analysis.trackers,
+      consentMode: analysis.consentMode,
       cookiesDiff: stepCookiesDiff,
       localStorageDiff: stepLocalStorageDiff,
     },
     stepDataLayer,
     stepCookies,
     stepLocalStorage,
-    stepClassified,
+    thirdPartyCount: analysis.thirdParty.length,
     stepFullRequests,
   };
 }
@@ -2153,17 +2070,16 @@ if (isMainModule) (async () => {
   }
 
   const preRequests = collector1.getByPhase('pre-consent');
-  const pre = classifyRequests(preRequests, siteHost);
-  console.log(`  Requests vor dem Accept-Klick: ${pre.urls.length} total, ${pre.classified.length} third-party`);
+  const pre = analyzePhase(preRequests, siteHost);
+  console.log(`  Requests vor dem Accept-Klick: ${pre.sent.length} total, ${pre.thirdParty.length} third-party`);
   reportData.preConsent = {
     dataLayer: preDataLayer,
     trackers: pre.trackers,
-    consentMode: extractConsentModeParams(pre.urls),
-    uetConsent: extractUetConsentParams(pre.urls),
+    consentMode: pre.consentMode,
+    uetConsent: pre.uetConsent,
     cookies: preCookies,
     localStorage: preLocalStorage,
   };
-  const preSSTUrls = detectSSTFromUrls(pre.urls, siteHost);
   if (!noPayloadAnalysis) {
     await analyzeRequestPayloads(preRequests, preCookies, siteHost, reportData.deepAnalysis);
   }
@@ -2179,37 +2095,22 @@ if (isMainModule) (async () => {
   );
   const postAcceptDataLayer = postAccept.dataLayer;
   const postAcceptDataLayerDiff = postAccept.dataLayerDiff;
-  const postAcceptRequestUrls = postAccept.urls;
-  const postAcceptTrackers = postAccept.trackers;
   const postAcceptCookies = postAccept.cookies;
   const postAcceptLocalStorage = postAccept.localStorage;
   const postAcceptCookiesDiff = postAccept.cookiesDiff;
   const postAcceptLocalStorageDiff = postAccept.localStorageDiff;
-  await updateStatusBar(page1, 'Phase 2', 'Post-Accept – Daten gesammelt', `DL: +${postAcceptDataLayerDiff.length} | 3P: +${postAccept.classified.length}`);
-
-  // Consent Mode params after accept
-  const postAcceptConsentMode = extractConsentModeParams(postAcceptRequestUrls);
+  await updateStatusBar(page1, 'Phase 2', 'Post-Accept – Daten gesammelt', `DL: +${postAcceptDataLayerDiff.length} | 3P: +${postAccept.analysis.thirdParty.length}`);
 
   reportData.postAccept = {
     dataLayerDiff: postAcceptDataLayerDiff,
-    trackers: postAcceptTrackers,
-    consentMode: postAcceptConsentMode,
-    uetConsent: extractUetConsentParams(postAcceptRequestUrls),
+    trackers: postAccept.analysis.trackers,
+    consentMode: postAccept.analysis.consentMode,
+    uetConsent: postAccept.analysis.uetConsent,
     cookiesDiff: postAcceptCookiesDiff,
     localStorageDiff: postAcceptLocalStorageDiff,
   };
 
-  // SST detection from post-accept requests + merge with pre-consent
-  const postAcceptSSTUrls = detectSSTFromUrls(postAcceptRequestUrls, siteHost);
-  // Stape Custom Loader: decodierte (Google-Host-)Synthetik-URLs ebenfalls in die
-  // SST-Erkennung einspeisen -- sonst fehlen getunnelte Container/Measurement-IDs in
-  // reportData.sst (sie tauchten bisher nur in der Deep-Analysis auf). Spiegelt compare.js/analyzeSide.
-  const stapeDecoded = noPayloadAnalysis ? [] :
-    extractStapeFindings([...preRequests, ...postAcceptRequests]).decodedRequests;
-  const stapeSSTUrls = stapeDecoded.length > 0
-    ? detectSSTFromStape(stapeDecoded, siteHost)
-    : null;
-  reportData.sst = mergeSST(preSSTUrls, postAcceptSSTUrls, stapeSSTUrls);
+  reportData.sst = mergeSST(pre.sst, postAccept.analysis.sst);
 
   // Response body analysis for custom loaders
   const sstBodies = detectSSTFromResponseBodies(await getResponseBodies());
@@ -2326,21 +2227,20 @@ if (isMainModule) (async () => {
             : diffDataLayer(prevDataLayer, dlAfterSettle);
 
           const stepRequests = collector1.getByPhase(ecomPhase(step));
-          const { urls, classified: stepClassified, trackers: stepTrackers } = classifyRequests(stepRequests, siteHost);
-          const stepConsentMode = extractConsentModeParams(urls);
+          const analysis = analyzePhase(stepRequests, siteHost);
 
           const stepCookies = await collectCookies(context1);
           const stepLocalStorage = await collectLocalStorage(page1);
           const stepCookiesDiff = diffCookies(prevCookies, stepCookies);
           const stepLocalStorageDiff = diffLocalStorage(prevLocalStorage, stepLocalStorage);
 
-          console.log(`    dataLayer Diff: ${stepDataLayerDiff.length} (${dlCapture.length} pre-nav, ${dlAfterSettle.length} post), Requests: ${stepClassified.length} 3P, Cookies: +${stepCookiesDiff.length}`);
+          console.log(`    dataLayer Diff: ${stepDataLayerDiff.length} (${dlCapture.length} pre-nav, ${dlAfterSettle.length} post), Requests: ${analysis.thirdParty.length} 3P, Cookies: +${stepCookiesDiff.length}`);
 
           reportData.ecommerce.push({
             name: step.name,
             dataLayerDiff: stepDataLayerDiff,
-            trackers: stepTrackers,
-            consentMode: stepConsentMode,
+            trackers: analysis.trackers,
+            consentMode: analysis.consentMode,
             cookiesDiff: stepCookiesDiff,
             localStorageDiff: stepLocalStorageDiff,
           });
@@ -2373,7 +2273,7 @@ if (isMainModule) (async () => {
 
           const result = await collectEcomStepData(page1, context1, step, collector1, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
 
-          console.log(`    dataLayer Diff: ${result.data.dataLayerDiff.length}, Requests: ${result.stepClassified.length} 3P, Cookies: +${result.data.cookiesDiff.length}`);
+          console.log(`    dataLayer Diff: ${result.data.dataLayerDiff.length}, Requests: ${result.thirdPartyCount} 3P, Cookies: +${result.data.cookiesDiff.length}`);
 
           reportData.ecommerce.push(result.data);
 
@@ -2427,7 +2327,7 @@ if (isMainModule) (async () => {
 
         const result = await collectEcomStepData(page1, context1, step, collector1, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
 
-        console.log(`    dataLayer Diff: ${result.data.dataLayerDiff.length}, Requests: ${result.stepClassified.length} 3P, Cookies: +${result.data.cookiesDiff.length}`);
+        console.log(`    dataLayer Diff: ${result.data.dataLayerDiff.length}, Requests: ${result.thirdPartyCount} 3P, Cookies: +${result.data.cookiesDiff.length}`);
 
         reportData.ecommerce.push({ ...result.data, problem });
 
@@ -2575,8 +2475,8 @@ if (isMainModule) (async () => {
       );
       reportData.postReject = {
         dataLayerDiff: postReject.dataLayerDiff,
-        trackers: postReject.trackers,
-        uetConsent: extractUetConsentParams(postReject.urls),
+        trackers: postReject.analysis.trackers,
+        uetConsent: postReject.analysis.uetConsent,
         cookiesDiff: postReject.cookiesDiff,
         localStorageDiff: postReject.localStorageDiff,
       };
@@ -2587,7 +2487,7 @@ if (isMainModule) (async () => {
         await analyzeRequestPayloads(rejectFullRequests, postReject.cookies, siteHost, reportData.deepAnalysis);
       }
 
-      await updateStatusBar(page2, 'Phase 5', 'Fertig – Report wird generiert...', `DL: +${postReject.dataLayerDiff.length} | 3P: +${postReject.classified.length}`);
+      await updateStatusBar(page2, 'Phase 5', 'Fertig – Report wird generiert...', `DL: +${postReject.dataLayerDiff.length} | 3P: +${postReject.analysis.thirdParty.length}`);
     }
 
     await browser2.close();
@@ -2602,21 +2502,12 @@ if (isMainModule) (async () => {
 
   // ── CSP Violation Merge ────────────────────────────────────────────────────
   if (!noPayloadAnalysis) {
-    const allViolations = [...getCSPViolations1(), ...getCSPViolations2()];
-    // Deduplicate by blockedURI + effectiveDirective
-    const seen = new Set();
-    reportData.deepAnalysis.cspViolations = allViolations.filter(v => {
-      const key = `${v.blockedURI}|${v.effectiveDirective}`;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+    reportData.deepAnalysis.cspViolations = blockedByCSP([...getCSPViolations1(), ...getCSPViolations2()], url);
     if (reportData.deepAnalysis.cspViolations.length > 0) {
       console.log(`  CSP-Violations: ${reportData.deepAnalysis.cspViolations.length} blockierte Requests`);
     }
   }
 
-  // Fix false positives: if Meta pixel was blocked by CSP, it's not actually active
   if (!noPayloadAnalysis && reportData.deepAnalysis.features.metaSetup) {
     // fbevents.js schickt Events ab 2048 Zeichen URL-Laenge in Chrome per <form>-POST in ein
     // iframe statt per Beacon, ohne Fallback. Blockieren koennen form-action UND frame-src;
@@ -2628,17 +2519,8 @@ if (isMainModule) (async () => {
     if (formPostDirectives.length > 0) {
       reportData.deepAnalysis.features.metaSetup.formPostBlockedByCSP = formPostDirectives;
     }
-    const cspBlockedUrls = reportData.deepAnalysis.cspViolations.map(v => v.blockedURI);
-    const metaBlockedByCSP = cspBlockedUrls.some(u => u.includes('connect.facebook.net'));
-    if (metaBlockedByCSP && reportData.deepAnalysis.features.metaSetup.hasBrowserPixel) {
-      reportData.deepAnalysis.features.metaSetup.hasBrowserPixel = false;
-      reportData.deepAnalysis.features.metaSetup.blockedByCSP = true;
-      // Re-check: if nothing remains, clear the metaSetup
-      const ms = reportData.deepAnalysis.features.metaSetup;
-      if (!ms.hasBrowserPixel && !ms.hasFirstPartyEvents && !ms.hasFbpCookie) {
-        reportData.deepAnalysis.features.metaSetup = null;
-      }
-    }
+    const ms = reportData.deepAnalysis.features.metaSetup;
+    ms.blockedByCSP = !ms.hasBrowserPixel && reportData.deepAnalysis.cspViolations.some(v => v.tracker?.key === 'meta-pixel');
   }
 
   // Deep Analysis summary
@@ -2716,4 +2598,4 @@ if (isMainModule) (async () => {
   console.log(`=======================================\n`);
 })();
 
-export { generateReport, analyzeRequestPayloads, analyzeConsentModeTransition, mergeSST, analyzeEcommerceProducts };
+export { generateReport, analyzeRequestPayloads, analyzeConsentModeTransition, analyzeEcommerceProducts };

@@ -8,13 +8,9 @@
 //   { url, method, postData, phase }
 // egal ob aus HAR-Entries oder aus dem Live-Collector.
 
-import {
-  matchRequest, detectSSTFromUrls, detectSSTFromStape, extractStapeFindings, extractStapeMatches,
-  extractFirstPartyCollectMatches,
-} from './lib/tracking-classify.js';
-import {
-  parseRequests, parseRequestsAsync, piiFromRecord, hashLabel, eventName, accountId, PROVIDER_LABEL,
-} from './pii-lib/index.js';
+import { analyzeRequests } from './lib/tracking-classify.js';
+import { requestRecords } from './lib/service-records.js';
+import { piiFromRecord, hashLabel, eventName, accountId, PROVIDER_LABEL } from './pii-lib/index.js';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -42,26 +38,27 @@ export function gcsState(gcs) {
 // ── Analyse ───────────────────────────────────────────────────────────────────
 
 export async function analyze(requests, siteUrl) {
-  const allUrls = requests.map(r => r.url);
-  const records = await Promise.all(requests.map(r => parseRequestsAsync(r.url, r.postData, siteUrl)));
+  const { sent, sst, stape, taggrs } = analyzeRequests(requests, siteUrl);
+  const records = await Promise.all(sent.map(r => requestRecords(r, siteUrl)));
 
-  // — Trackers (Praesenz ueber tracking-vendors.json, inkl. Stape-Tunnel) —
+  // — Trackers (Praesenz ueber tracking-vendors.json, inkl. Tunnel) —
   const trackerMap = new Map();
-  const addTracker = (m, phase) => {
-    if (!m) return;
-    const gk = m.key || ('_tp_' + m.hostname);
-    if (!trackerMap.has(gk)) {
-      trackerMap.set(gk, {
-        key: m.key, vendor: m.vendor, product: m.product, category: m.category,
-        hostnames: new Set(), phases: new Set(), transports: new Set(), events: new Set(),
-      });
+  for (const r of sent) {
+    for (const m of analyzeRequests([r], siteUrl).trackers) {
+      const gk = m.key || ('_tp_' + m.hostnames[0]);
+      if (!trackerMap.has(gk)) {
+        trackerMap.set(gk, {
+          key: m.key, vendor: m.vendor, product: m.product, category: m.category,
+          hostnames: new Set(), phases: new Set(), transports: new Set(), events: new Set(),
+        });
+      }
+      const t = trackerMap.get(gk);
+      if (r.phase) t.phases.add(r.phase);
+      for (const h of m.hostnames) t.hostnames.add(h);
+      for (const d of m.directions) t.transports.add(d);
+      for (const e of m.types) t.events.add(e);
     }
-    const t = trackerMap.get(gk);
-    if (m.hostname) t.hostnames.add(m.hostname);
-    if (phase) t.phases.add(phase);
-    t.transports.add(m.direction);
-    if (m.type) t.events.add(m.type);
-  };
+  }
 
   // — PII je Provider (aus den Extension-Parsern) —
   const piiMap = new Map();
@@ -89,32 +86,10 @@ export async function analyze(requests, siteUrl) {
     p.plain = p.plain || pf.plain;
   };
 
-  for (const [i, r] of requests.entries()) {
-    addTracker(matchRequest(r.url, siteUrl), r.phase);
-    for (const m of extractFirstPartyCollectMatches([r], siteUrl)) addTracker(m, r.phase);
+  for (const [i, r] of sent.entries()) {
     // Ein POST kann mehrere Events tragen (OpenAI batcht) -- jedes Event ist ein
     // eigener Record und kann eigene Identifier fuehren.
     for (const rec of records[i]) addPii(rec.provider, rec, r.phase);
-  }
-
-  // Stape Custom Loader: getunnelte Hits klassifizieren und als eigene Tracker-
-  // Richtung ('sst-tunnel') mergen; ausserdem die synthetischen Google-URLs durch
-  // die PII-Parser schicken, damit getunnelte PII nicht verloren geht.
-  const stapeMatches = extractStapeMatches(requests, siteUrl);
-  for (const m of stapeMatches) addTracker(m, 'tunnel');
-  const stape = extractStapeFindings(requests);
-  for (const d of stape.decodedRequests) {
-    for (const rec of parseRequests(d.syntheticUrl, null, siteUrl)) addPii(rec.provider, rec, 'tunnel');
-  }
-
-  // — SST / Consent Mode —
-  const sst = detectSSTFromUrls(allUrls, siteUrl);
-  if (stape.decodedRequests.length) {
-    const sstStape = detectSSTFromStape(stape.decodedRequests, siteUrl);
-    for (const id of sstStape.containers) sst.containers.add(id);
-    for (const id of sstStape.measurementIds) sst.measurementIds.add(id);
-    sst.loaders.push(...sstStape.loaders);
-    sst.collectEndpoints.push(...sstStape.collectEndpoints);
   }
 
   // Consent Mode aus den GA4/Ads-Records (gcs/gcd), mit Phase.
@@ -126,7 +101,7 @@ export async function analyze(requests, siteUrl) {
   let fullyDeniedPings = 0;
   const consentSamples = [];
   const seenCm = new Set();
-  for (const [i, r] of requests.entries()) {
+  for (const [i, r] of sent.entries()) {
     // Nur Google-Records fuehren gcs/gcd. Andere Provider haben ein .consent mit
     // eigener Form (OpenAI: {granted, credentialless, source}) und fallen hier
     // ueber die fehlenden Felder von selbst raus.
@@ -173,7 +148,7 @@ export async function analyze(requests, siteUrl) {
     sst: {
       containers: [...sst.containers], measurementIds: [...sst.measurementIds],
       loaders: sst.loaders, collectEndpoints: sst.collectEndpoints,
-      stape: stape.transports,
+      stape: [...stape.transports, ...taggrs],
     },
     requestCounts: { perPhase, total: requests.length },
   };

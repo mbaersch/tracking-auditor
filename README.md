@@ -170,7 +170,7 @@ Der generierte Report enthaelt:
 - **Server-Side Tagging** -- Erkennung von Custom GTM/gtag-Loadern und First-Party Collect Endpoints. Base64-getunnelte Hits (Stape Custom Loader) werden dekodiert und dem korrekten Produkt zugeordnet (GA4, Google Ads, Floodlight) -- in den Tracker-Tabellen als Richtung `sst-tunnel`. Der Loader v2.1 verschleiert seinen Parameter zusaetzlich per XOR; auch er wird dekodiert und im SST-Abschnitt als solcher benannt. GA4-Hits, die ohne Tunnel direkt an einen Server-Container auf der eigenen Domain gehen, erscheinen als Richtung `sst-collect` in den Tracker- und Consent-Mode-Tabellen. Google-Ads-Hits auf der eigenen Domain (Google Tag Gateway: `<pfad>/as/p/c/<id>/`, `<pfad>/as/d/ccm/conversion/<id>/`, `<pfad>/d/ccm/form-data/<id>`; sGTM) erscheinen als Richtung `first-party`. Verschluesselt getunnelte Transporte (**TAGGRS** Custom Loader) werden am Envelope-Fingerprint **erkannt** (Existenznachweis im SST-Abschnitt), aber nicht entschluesselt -- Detail-Parameter wie Events, IDs oder Consent-Mode-Status bleiben verborgen. Der **Stape Data Client** (eigenes JSON-Format des Stape Data Tags, `?v=2&event=<name>` mit gleichem `event_name` im Body) erscheint dort als Hinweis mit Host, Pfad und Event-Namen -- ein Transportformat, kein Dienst. JSON Client und walkerOS werden bewusst nicht erkannt: Ihr Format ist frei waehlbar, eine Erkennung bliebe lueckenhaft
 - **E-Commerce-Pfad** -- dataLayer-Events und Tracker pro Schritt (Kategorie bis Checkout), inkl. Consent Mode Status pro Step
 - **Produktdaten-Analyse** -- Format-Erkennung (GA4/UA/Proprietary), Konsistenz-Check ueber alle E-Commerce-Schritte, fehlende Events
-- **CSP-Blockaden** (nur wenn CSP Tracking-Requests blockiert hat) -- Liste der blockierten Tracker-Domains
+- **CSP-Blockaden** (nur wenn die CSP etwas blockiert hat) -- blockierte Ressourcen mit Direktive und zugeordnetem Dienst, inkl. Inline-Skripten und `eval`. Blockierte Tracker zaehlen in den Tracker-Tabellen nicht als aktiv
 - **Requests je Dienst** -- jeder Tracking-Request wird mit den Parsern unter `pii-lib/` ausgewertet (dieselben 16 Dienste wie im DevTools-Panel der Browser-Extension) und je Dienst und Phase verdichtet: Events, Wert und Waehrung, Transaktion, Artikel, Nutzerdaten (welche Felder, ob gehasht, teils oder ganz im Klartext -- nie die Werte) und das Consent-Signal des Requests (`gcs`/`gcd`, UET `asc`, Meta LDU, OpenAI). Google-Ads-Spiegelungen eines Signals (pagead, ccm, 1p-Kopien) zaehlen einmal. Damit faellt z.B. auf, wenn ein Pixel schon vor Consent gehashte E-Mail-Adressen sendet
 - **Tracking Features** (nur wenn Findings vorhanden) -- Enhanced Conversions und Dynamic Remarketing (beide aus den GA4- und Google-Ads-Requests der Parser abgeleitet, inkl. gtag-Format `data=event;google_business_vertical;id`), Meta CAPI, Stape Custom Loader IDs. Warnt zusaetzlich, wenn die CSP per `form-action` oder `frame-src` den Formular-POST des Meta Pixels blockiert: Events ab 2048 Zeichen URL-Laenge (typisch Purchase mit Produktdaten) schickt das Pixel in Chrome nicht per Beacon, sondern per `<form>` in ein iframe an `facebook.com/tr` -- ohne Fallback, die Events gehen verloren, waehrend kleine Events wie PageView unauffaellig durchkommen
 - **OpenAI Ads Pixel** (nur wenn ein Pixel gefunden wurde) -- eigener Abschnitt, weil das Pixel seine Events im POST-Body batcht und dabei mehr ueber sich verraet als andere: Pixel-ID, Events je Consent-Phase (mit Betrag in Minor Units korrekt umgerechnet), der vom Pixel selbst gemeldete Consent-Zustand, die vom SDK **verworfenen** Events samt Grund sowie die User-Daten aufgeschluesselt nach Herkunft -- also ob die Website einen Identifier bewusst uebergeben oder das SDK ihn per Automatic Advanced Matching selbst von der Seite gelesen hat
@@ -298,7 +298,9 @@ Jeder Eintrag beschreibt ein Tracking-Produkt mit:
 - **endpoints** -- URL-Patterns fuer ausgehende Tracking-Requests (z.B. `google-analytics.com/g/collect`) mit optionaler Request-Typ-Klassifizierung (pageview, event, conversion)
 - **domains** -- Fallback-Domains fuer Zuordnung wenn kein Script/Endpoint-Pattern matcht
 
-Aktuell 24 Produkte: GA4, Google Ads, Floodlight, Google Tag, GTM, AdSense, Meta Pixel, TikTok Pixel, Pinterest Tag, LinkedIn Insight, Microsoft Ads, Microsoft Clarity, Criteo, Taboola, Outbrain, Hotjar, Piwik PRO, Matomo, HubSpot, Awin, Reddit Pixel, Snapchat Pixel, OpenAI Ads Pixel, Seznam Event Measurement (SEM).
+Ein Pattern beginnt mit dem Host (Subdomains eingeschlossen) und gilt als Praefix. Mit fuehrendem `/` gilt es irgendwo im Pfad, unabhaengig vom Host. `"exact": true` laesst nach dem Pattern nur `/` oder das Pfadende zu (`facebook.com/tr`, aber nicht `facebook.com/translations`).
+
+Aktuell 25 Produkte: GA4, Google Ads, Floodlight, Google Tag, GTM, AdSense, Meta Pixel, Facebook SDK, TikTok Pixel, Pinterest Tag, LinkedIn Insight, Microsoft Ads, Microsoft Clarity, Criteo, Taboola, Outbrain, Hotjar, Piwik PRO, Matomo, HubSpot, Awin, Reddit Pixel, Snapchat Pixel, OpenAI Ads Pixel, Seznam Event Measurement (SEM).
 
 Requests an die eigene Domain (inkl. Subdomains) werden grundsaetzlich nicht ueber die Library zugeordnet. Matomo wird trotzdem auf drei Wegen erkannt: Matomo Cloud, Instanzen auf fremden Hosts mit Standardpfaden (`matomo.js`/`piwik.js`, `matomo.php`/`piwik.php`, Tag-Manager `js/container_*.js`) und selbst gehostete Instanzen auf der eigenen Domain anhand der Pflichtparameter der Tracking-API (`idsite` + `rec=1`), auch bei umbenannten Pfaden. Letztere erscheinen mit Richtung `first-party`. Hits, die ihre Parameter nur im POST-Body tragen, bleiben auf der eigenen Domain unerkannt.
 
@@ -310,7 +312,7 @@ Neuen JSON-Eintrag mit folgendem Schema anlegen:
 "mein-vendor": {
   "vendor": "Vendor Name",
   "product": "Produkt Name",
-  "category": "analytics|advertising|retargeting|session-recording|native-ads|tag-management|marketing-automation",
+  "category": "analytics|advertising|retargeting|session-recording|native-ads|tag-management|marketing-automation|social-media",
   "scripts": [{ "pattern": "domain.com/script.js" }],
   "endpoints": [{ "pattern": "domain.com/collect", "type": "event" }],
   "domains": ["domain.com"]
@@ -377,7 +379,7 @@ Bei jedem Push und Pull Request laufen in GitHub Actions (`.github/workflows/tes
 
 | Job | Befehl | Was geprueft wird |
 |---|---|---|
-| `tests` | `npm test` | Klassifizierung und Consent-Auswertung, Regeln fuer `cmp-library.json`, dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Ohne Browser. |
+| `tests` | `npm test` | Klassifizierung, Tunnel-, CSP- und Consent-Auswertung, Regeln fuer `cmp-library.json`, dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Ohne Browser. |
 | `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Phasen-Grenze am Klick, Ladefehler, Flow-Recorder. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
 | `abgleich` | siehe [abgleich/README.md](abgleich/README.md) | Dienst-Erkennung gegen Extension, EC Data Validator und Stage in a Box |
 
@@ -401,6 +403,13 @@ Bei 17 Eintraegen der CMP-Bibliothek stand fuer `accept` und `reject` derselbe S
 - KA Cookies: Der Reject-Selektor zeigte auf den Einstellungen-Button und ist entfernt (manueller Modus). Der Eintrag "None" (Shop-Hinweis von WooCommerce, keine CMP) ist geloescht.
 - "Manuell übernehmen" in der Status Bar bleibt waehrend der Pre-Consent-Phase sichtbar.
 - Das Projekt steht jetzt unter der [MIT-Lizenz](LICENSE).
+
+### 2026-12-24 -- Gemeinsame Auswertung, falsche Treffer
+- **CSP:** Requests, die die Content-Security-Policy blockiert, zaehlen nicht mehr als aktiver Tracker (bisher z.B. "Meta Pixel: Pre-Consent ja", obwohl nichts gesendet wurde). Report-Only-Verstoesse und blockierte Inline-Styles (auch die der eigenen Overlays) gelten nicht mehr als Blockade, gleiche Ressourcen stehen nur einmal in der Liste, die Zusammenfassung nennt die betroffenen Dienste. `compare.js` weist blockierte Tracker je Seite aus.
+- **Tunnel ueberall:** Stape-getunnelte Hits fliessen in allen Tools in Tracker, Consent Mode, Container-IDs und **Requests je Dienst** ein (bisher fehlten dem Vergleich und dem Audit der Consent Mode, der Dienste-Tabelle getunnelte Google-Ads-Hits). Im Flow-Report behalten sie ihre Phase statt der Sammelphase "tunnel". `compare.js` und die `flow-*`-Tools erkennen jetzt auch TAGGRS.
+- **Meta Pixel** meint nur noch das Pixel; `sdk.js` und Embeds laufen als eigenes Produkt "Facebook SDK / Social Plugins".
+- **Zuordnung:** `gtag/destination` gehoert zum Dienst der ID statt zum GTM, Clarity-Hits werden auf allen Clustern als Event erkannt, URL-Patterns gelten nur fuer den Host, den sie nennen.
+- **Custom Loader (Response-Analyse):** Nur noch Dateien mit echtem Container-Code, nicht mehr jedes Plugin-Skript, das den Tag Manager erwaehnt. Container ueber 500 KB werden mitgelesen.
 
 ### 2026-12-24 -- Phasen-Grenze am Klick, Ladefehler
 - **Pre-/Post-Trennung:** `audit.js` und `compare.js` trennen die Requests jetzt am letzten Klick auf der Seite (auch in iframes), nicht mehr vor dem Klick bzw. erst bei der Bestaetigung in der Card. Bisher konnte ein einzelner Hit kurz vor dem Reject-Klick einen Tracker im Audit als "nach Reject aktiv" ausweisen; in `compare.js` landeten Hits direkt nach dem Consent unter Pre-Consent. Reports mit solchen Befunden sollten wiederholt werden.

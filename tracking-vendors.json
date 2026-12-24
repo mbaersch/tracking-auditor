@@ -4,7 +4,8 @@
     "product": "Google Analytics 4",
     "category": "analytics",
     "scripts": [
-      { "pattern": "googletagmanager.com/gtag/js", "identify": { "param": "id", "match": "^G-" } }
+      { "pattern": "googletagmanager.com/gtag/js", "identify": { "param": "id", "match": "^G-" } },
+      { "pattern": "googletagmanager.com/gtag/destination", "identify": { "param": "id", "match": "^G-" } }
     ],
     "endpoints": [
       {
@@ -63,7 +64,8 @@
     "product": "Google Ads",
     "category": "advertising",
     "scripts": [
-      { "pattern": "googletagmanager.com/gtag/js", "identify": { "param": "id", "match": "^AW-" } }
+      { "pattern": "googletagmanager.com/gtag/js", "identify": { "param": "id", "match": "^AW-" } },
+      { "pattern": "googletagmanager.com/gtag/destination", "identify": { "param": "id", "match": "^AW-" } }
     ],
     "endpoints": [
       { "pattern": "googleadservices.com/pagead/conversion", "type": "conversion" },
@@ -92,7 +94,8 @@
     "product": "Floodlight",
     "category": "advertising",
     "scripts": [
-      { "pattern": "googletagmanager.com/gtag/js", "identify": { "param": "id", "match": "^DC-" } }
+      { "pattern": "googletagmanager.com/gtag/js", "identify": { "param": "id", "match": "^DC-" } },
+      { "pattern": "googletagmanager.com/gtag/destination", "identify": { "param": "id", "match": "^DC-" } }
     ],
     "endpoints": [
       { "pattern": "ad.doubleclick.net/activity", "type": "conversion" },
@@ -106,7 +109,8 @@
     "product": "Google Tag",
     "category": "tag-management",
     "scripts": [
-      { "pattern": "googletagmanager.com/gtag/js", "identify": { "param": "id", "match": "^GT-" } }
+      { "pattern": "googletagmanager.com/gtag/js", "identify": { "param": "id", "match": "^GT-" } },
+      { "pattern": "googletagmanager.com/gtag/destination", "identify": { "param": "id", "match": "^GT-" } }
     ],
     "endpoints": [],
     "domains": []
@@ -134,11 +138,13 @@
     "product": "Meta Pixel",
     "category": "advertising",
     "scripts": [
-      { "pattern": "connect.facebook.net" }
+      { "pattern": "/fbevents.js" },
+      { "pattern": "connect.facebook.net/signals/" }
     ],
     "endpoints": [
       {
         "pattern": "facebook.com/tr",
+        "exact": true,
         "classify": {
           "param": "ev",
           "values": {
@@ -157,6 +163,14 @@
         }
       }
     ],
+    "domains": []
+  },
+  "facebook-sdk": {
+    "vendor": "Meta",
+    "product": "Facebook SDK / Social Plugins",
+    "category": "social-media",
+    "scripts": [],
+    "endpoints": [],
     "domains": ["connect.facebook.net", "fbcdn.net"]
   },
   "tiktok-pixel": {
@@ -237,7 +251,7 @@
       { "pattern": "scripts.clarity.ms/" }
     ],
     "endpoints": [
-      { "pattern": "z.clarity.ms/collect", "type": "event" }
+      { "pattern": "clarity.ms/collect", "type": "event" }
     ],
     "domains": ["clarity.ms"]
   },
@@ -370,7 +384,7 @@
       { "pattern": "sc-static.net/scevent" }
     ],
     "endpoints": [
-      { "pattern": "snapchat.com/p", "type": "event" }
+      { "pattern": "snapchat.com/p", "exact": true, "type": "event" }
     ],
     "domains": ["tr.snapchat.com", "sc-static.net"]
   },

@@ -21,11 +21,7 @@ import { chromium } from './lib/playwright.js';
 import { writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import {
-  getHostname,
-  matchRequest, deduplicateMatches, detectSSTFromUrls, detectSSTFromStape, extractConsentModeParams,
-  extractStapeFindings, extractStapeMatches, extractFirstPartyCollectMatches,
-} from './lib/tracking-classify.js';
+import { getHostname, matchRequest, deduplicateMatches, analyzeRequests } from './lib/tracking-classify.js';
 import { createCollector } from './lib/collector.js';
 import { consentTransition } from './lib/consent-mode.js';
 import { buildHAR } from './lib/har.js';
@@ -213,57 +209,29 @@ async function analyzeSide(collector, siteUrl) {
   const postConsent = collector.getByPhase('post-consent');
   const allRequests = collector.getAll();
 
-  // Stape Custom Loader: classify tunneled hits and merge them into the matched
-  // trackers so Stape-tunneled vendors surface alongside direct requests.
-  const preStapeMatches = extractStapeMatches(preConsent, siteUrl);
-  const allStapeMatches = extractStapeMatches(allRequests, siteUrl);
-
-  const preMatched = [...preConsent.map(r => matchRequest(r.url, siteUrl)).filter(Boolean), ...preStapeMatches,
-    ...extractFirstPartyCollectMatches(preConsent, siteUrl)];
-  const allMatched = [...allRequests.map(r => matchRequest(r.url, siteUrl)).filter(Boolean), ...allStapeMatches,
-    ...extractFirstPartyCollectMatches(allRequests, siteUrl)];
-
-  const preDeduped = deduplicateMatches(preMatched);
-  const allDeduped = deduplicateMatches(allMatched);
-
-  // SST Detection
-  const allUrls = allRequests.map(r => r.url);
-  const sst = detectSSTFromUrls(allUrls, siteUrl);
-
-  // Stape Custom Loader: feed synthetic (Google-host) URLs into SST detection
-  const stape = extractStapeFindings(allRequests);
-  if (stape.decodedRequests.length > 0) {
-    const sstFromStape = detectSSTFromStape(stape.decodedRequests, siteUrl);
-    for (const id of sstFromStape.containers) sst.containers.add(id);
-    for (const id of sstFromStape.measurementIds) sst.measurementIds.add(id);
-    sst.loaders.push(...sstFromStape.loaders);
-    sst.collectEndpoints.push(...sstFromStape.collectEndpoints);
-  }
-
-  // Consent Mode
-  const preUrls = preConsent.map(r => r.url);
-  const postUrls = postConsent.map(r => r.url);
-  const preConsentMode = extractConsentModeParams(preUrls);
-  const postConsentMode = extractConsentModeParams(postUrls);
+  const pre = analyzeRequests(preConsent, siteUrl);
+  const post = analyzeRequests(postConsent, siteUrl);
+  const all = analyzeRequests(allRequests, siteUrl);
 
   // Events, Werte, Nutzerdaten je Dienst und Phase (pii-lib, wie audit.js)
   const services = newServiceMap();
-  await collectServiceRecords(allRequests, siteUrl, services);
+  await collectServiceRecords(all.sent, siteUrl, services);
 
   return {
-    preConsent: preDeduped,
-    all: allDeduped,
+    preConsent: pre.trackers,
+    all: all.trackers,
+    blocked: deduplicateMatches(allRequests.filter(r => r.blocked).map(r => matchRequest(r.url, siteUrl))).filter(m => m.key),
     sst: {
-      containers: [...sst.containers],
-      measurementIds: [...sst.measurementIds],
-      loaders: sst.loaders,
-      collectEndpoints: sst.collectEndpoints,
+      containers: [...all.sst.containers],
+      measurementIds: [...all.sst.measurementIds],
+      loaders: all.sst.loaders,
+      collectEndpoints: all.sst.collectEndpoints,
     },
-    stape: stape.transports,
+    tunnels: [...all.stape.transports, ...all.taggrs],
     consentMode: {
-      pre: preConsentMode,
-      post: postConsentMode,
-      type: preConsentMode.length > 0 ? 'Advanced' : 'Basic',
+      pre: pre.consentMode,
+      post: post.consentMode,
+      type: pre.consentMode.length > 0 ? 'Advanced' : 'Basic',
     },
     requestCount: { pre: preConsent.length, post: postConsent.length, total: allRequests.length },
     services,
@@ -363,10 +331,16 @@ function generateCompareReport(analysisA, analysisB, diff, meta) {
   if (!diff.onlyA.length && !diff.onlyB.length) ln(`- Keine exklusiven Produkte`);
   ln(`- Container-IDs: ${diff.sstDiff.containersMatch ? 'identisch' : 'ABWEICHEND'} (A: ${analysisA.sst.containers.join(', ') || 'keine'} | B: ${analysisB.sst.containers.join(', ') || 'keine'})`);
   ln(`- Measurement-IDs: ${diff.sstDiff.measurementIdsMatch ? 'identisch' : 'ABWEICHEND'} (A: ${analysisA.sst.measurementIds.join(', ') || 'keine'} | B: ${analysisB.sst.measurementIds.join(', ') || 'keine'})`);
-  if (analysisA.stape.length || analysisB.stape.length) {
-    const stapeA = analysisA.stape.map(s => s.host).join(', ') || 'nein';
-    const stapeB = analysisB.stape.map(s => s.host).join(', ') || 'nein';
+  if (analysisA.tunnels.length || analysisB.tunnels.length) {
+    const stapeA = analysisA.tunnels.map(s => s.host).join(', ') || 'nein';
+    const stapeB = analysisB.tunnels.map(s => s.host).join(', ') || 'nein';
     ln(`- Custom Loader: A=${stapeA} | B=${stapeB}`);
+  }
+  for (const [label, analysis] of [[meta.labelA, analysisA], [meta.labelB, analysisB]]) {
+    if (analysis.tunnels.some(t => t.type.startsWith('TAGGRS'))) {
+      ln(`- ⚠ ${label} tunnelt Tracking verschluesselt (TAGGRS): Was darin laeuft, fehlt in diesem Vergleich`);
+    }
+    if (analysis.blocked.length) ln(`- ⚠ CSP blockiert auf ${label}: ${analysis.blocked.map(diffLabel).join(', ')}`);
   }
   const cmTypeA = analysisA.consentMode.type;
   const cmTypeB = analysisB.consentMode.type;
@@ -485,13 +459,13 @@ function generateCompareReport(analysisA, analysisB, diff, meta) {
 
   for (const [label, analysis] of [[meta.labelA, analysisA], [meta.labelB, analysisB]]) {
     ln(`### ${label}`);
-    if (analysis.sst.loaders.length === 0 && analysis.stape.length === 0) {
+    if (analysis.sst.loaders.length === 0 && analysis.tunnels.length === 0) {
       ln(`Keine Loader erkannt.`);
     } else {
       for (const l of analysis.sst.loaders) {
         ln(`- **${l.type}** ${l.id}: \`${l.host}\` (${l.isStandard ? 'Standard' : 'Custom/First-Party'})`);
       }
-      for (const s of analysis.stape) {
+      for (const s of analysis.tunnels) {
         ln(`- **${s.type}**: \`${s.host}\``);
       }
     }
