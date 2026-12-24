@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { rejectMode } from '../lib/cmp.js';
+import { rejectMode, cmpKey, findCMPKey, scanCMPs, pickCMP } from '../lib/cmp.js';
 
 const library = JSON.parse(readFileSync(new URL('../cmp-library.json', import.meta.url), 'utf-8'));
 const FELDER = new Set(['name', 'accept', 'reject', 'rejectSteps', 'acceptOnly', 'detect', 'shadowDom', 'priority', 'learnedAt', 'source', 'note']);
@@ -27,4 +27,37 @@ test('rejectMode: nur bei eindeutigem Weg automatisch', () => {
   assert.equal(rejectMode({ accept: '#a', reject: '#a' }), 'manual');
   assert.equal(rejectMode({ accept: '#a', reject: null }), 'manual');
   assert.equal(rejectMode({ accept: '#a', reject: null, acceptOnly: true }), 'none');
+});
+
+test('--cmp findet jeden Eintrag ueber Schluessel und Anzeigenamen', () => {
+  for (const [key, cmp] of Object.entries(library)) {
+    assert.equal(findCMPKey(library, key), key);
+    assert.equal(library[findCMPKey(library, cmp.name)]?.name, cmp.name);
+    assert.equal(findCMPKey(library, cmp.name.toUpperCase()), findCMPKey(library, cmp.name));
+  }
+  assert.equal(findCMPKey(library, 'gibt es nicht'), null);
+  assert.equal(findCMPKey(library, 'constructor'), null);
+  assert.equal(cmpKey('  Müller & Söhne (v2) '), 'müller-söhne-v2');
+});
+
+test('Zuordnung: detect vor blossem Accept-Treffer, dann priority', async () => {
+  const seite = (...treffer) => ({
+    locator: (s) => {
+      if (s === '!!') throw new Error('ungueltig');
+      return { first: () => ({ isVisible: async () => treffer.includes(s) }), count: async () => Number(treffer.includes(s)) };
+    },
+  });
+  const lib = {
+    auffang: { name: 'Auffang', accept: '.allow', detect: ['.banner'], priority: 9 },
+    ohne: { name: 'Ohne detect', accept: '.allow', detect: [], priority: 1 },
+    genau: { name: 'Genau', accept: '.allow', detect: ['#genau'] },
+  };
+  const keys = async (...treffer) => (await scanCMPs(seite(...treffer), lib)).map(m => m.key);
+  assert.deepEqual(await keys('.allow', '.banner', '#genau'), ['genau', 'auffang', 'ohne']);
+  assert.deepEqual(await keys('.banner'), []);
+
+  const nurAccept = await scanCMPs(seite('.allow'), { genau: lib.genau });
+  assert.equal(nurAccept.length, 1);
+  assert.equal(pickCMP(nurAccept), null, 'ohne detect-Treffer kein automatischer Klick');
+  assert.equal(pickCMP(await scanCMPs(seite('.allow'), lib)).key, 'ohne');
 });

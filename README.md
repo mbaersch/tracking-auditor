@@ -16,7 +16,7 @@ Beispiel-Reports: [Audit-Report](examples/audit-example-report.md) | [Tracking-V
 
 ## Voraussetzungen
 
-- **Node.js** (ES Modules)
+- **Node.js** ab Version 22
 - **Playwright** mit Chromium, **global** installiert; `NODE_PATH` muss auf das globale `node_modules` zeigen
 
 ```bash
@@ -62,27 +62,35 @@ node learn.js --url https://example.com
 node learn.js --url https://example.com --cmp "Usercentrics"
 ```
 
+| Parameter | Pflicht | Beschreibung |
+|-----------|---------|-------------|
+| `--url` | ja | Seite, auf der der Banner erscheint |
+| `--cmp` | nein | Name fuer die Bibliothek, sonst wird er am Ende abgefragt |
+| `--two-step-reject` | nein | Ablehnen liegt erst auf der zweiten Ebene des Banners |
+| `--library` | nein | Andere Bibliotheksdatei statt `cmp-library.json`, z.B. zum Ausprobieren (nur `learn.js`, Audits nutzen immer `cmp-library.json`) |
+| `--terminal` | nein | Eingaben im Terminal statt im Browser |
+
 **Ablauf:**
 
 ![learn.js: Click-Prompt fuer Accept-Button](images/learn-click-prompt.png)
 
 1. Browser oeffnet die URL
 2. Ein Overlay am unteren Rand zeigt Anweisungen -- du klickst den Accept-Button auf der Seite
-3. Das Script erkennt den Selektor automatisch und zeigt ihn zur Bestaetigung an
+3. Das Script ermittelt einen Selektor, der nur diesen Button trifft, und zeigt ihn zur Bestaetigung an. Danach prueft es ihn auf der neu geladenen Seite: Wechselt z.B. eine ID bei jedem Aufruf, fragt es nach einem stabilen Selektor
 
 ![learn.js: Erkannter Selektor zur Bestaetigung](images/learn-selector-result.png)
 4. Bei Shadow DOM CMPs: schwebende Hint-Card (kein Overlay) -- Seite bleibt fuer DevTools zugaenglich, Selektor wird manuell eingegeben und live validiert
 
 ![learn.js: Shadow DOM Hint Card](images/learn-shadow-dom-hint.png)
-5. Browser-Neustart, dann Reject-Button. Bei Shadow DOM wird interaktiv gefragt, ob der Reject-Button direkt sichtbar ist oder ein Zwischenschritt noetig ist (Two-Step). Bietet der Banner keine Ablehnung an, das per **Keine Ablehnung möglich** bestaetigen: Der Eintrag bekommt `"reject": null` und `"acceptOnly": true`
+5. Frisches Browserfenster ohne Cookies, dann Reject-Button. Bei Shadow DOM wird interaktiv gefragt, ob der Reject-Button direkt sichtbar ist oder ein Zwischenschritt noetig ist (Two-Step). Bietet der Banner keine Ablehnung an, das per **Keine Ablehnung möglich** bestaetigen: Der Eintrag bekommt `"reject": null` und `"acceptOnly": true`
 
 ![learn.js: Two-Step Reject Abfrage](images/learn-two-step-reject.png)
-6. **Library-Matching:** Gelernte Selektoren werden gegen bestehende Eintraege geprueft -- bei Match kann der existierende Eintrag wiederverwendet werden
+6. **Library-Matching:** Passt ein vorhandener Eintrag zum Banner auf der Seite, kann er stattdessen verwendet werden
 7. **Detect-Selektoren:** Automatischer Vorschlag von Container-IDs (z.B. `#usercentrics-root`) aus der DOM-Umgebung des Accept-Buttons, mit Bestaetigung/Anpassung/Skip
 8. CMP-Name und Priority abfragen (kombinierter Dialog; Priority 1-9, Default 3 = normal)
-9. Alle Selektoren werden in `cmp-library.json` gespeichert
+9. Alle Selektoren werden in `cmp-library.json` gespeichert. Wird ein Eintrag ueberschrieben, bleiben Priority, Quelle und Notiz erhalten, sofern nicht neu angegeben
 
-Die Interaktion findet komplett im Browser-Overlay statt. Mit `--terminal` kann auf den alten readline-Modus gewechselt werden.
+Die Interaktion findet komplett im Browser-Overlay statt. Mit `--terminal` laeuft derselbe Ablauf ueber Eingaben im Terminal; geklickt wird weiterhin im Browser.
 
 ### 2. Audit durchfuehren
 
@@ -111,7 +119,7 @@ node audit.js \
 node audit.js --url https://example.com --project mein-projekt --ecom
 ```
 
-Im interaktiven Modus navigierst du selbst durch den Shop. Eine schwebende Card fuehrt durch 5 Schritte (Kategorie, PDP, Add-to-Cart, Warenkorb, Checkout). Jeder Schritt ist per "Audit abschliessen" ueberspringbar -- es wird ausgewertet was erhoben wurde.
+Im interaktiven Modus navigierst du selbst durch den Shop. Eine schwebende Card fuehrt durch 5 Schritte (Kategorie, PDP, Add-to-Cart, Warenkorb, Checkout). "Audit abschliessen" beendet den E-Commerce-Pfad vorzeitig -- es wird ausgewertet, was erhoben wurde.
 
 ### Parameter
 
@@ -119,8 +127,8 @@ Im interaktiven Modus navigierst du selbst durch den Shop. Eine schwebende Card 
 |-----------|---------|-------------|
 | `--url` | ja | Startseite URL |
 | `--project` | ja | Projektname, bestimmt Report-Pfad (Ordner unter `reports/`) |
-| `--cmp` | nein | CMP-Name, ueberspringt Auto-Erkennung |
-| `--disable-sw` | nein | Service Worker deregistrieren |
+| `--cmp` | nein | CMP-Name oder Schluessel aus `cmp-library.json`, ueberspringt Auto-Erkennung |
+| `--disable-sw` | nein | Service Worker der Seite vor dem Consent deregistrieren (nicht im Reject-Durchlauf) |
 | `--ecom` | nein | Interaktiver E-Commerce-Modus (manuell navigieren) |
 | `--no-payload-analysis` | nein | Deep Analysis deaktivieren (CSP-Violations, Payload-Analyse, Stape-Decode) |
 | `--har` | nein | HAR-Datei mit allen Requests exportieren (neben dem Report, [geschwaerzt](#datenschutz-und-sicherheit)) |
@@ -139,7 +147,7 @@ Eine rote Status Bar im Browser zeigt den aktuellen Fortschritt in Echtzeit. Sie
 
 ![CMP erkannt: Statusbar-Bestaetigung](images/cmp-detected.png)
 
-1. **CMP-Erkennung** -- Zweistufig: Erst ein schneller Parallel-Check aller Selektoren (alle CMPs gleichzeitig, ohne Wartezeit), dann nur bei Bedarf ein langsamerer sequenzieller Durchlauf mit Timeout pro CMP. Waehrend der Auto-Erkennung kann per Dropdown eine CMP aus der Liste gewaehlt oder in den manuellen Modus gewechselt werden.
+1. **CMP-Erkennung** -- Alle Eintraege der Bibliothek werden gleichzeitig geprueft: Der Accept-Button muss sichtbar sein und, falls hinterlegt, ein `detect`-Selektor treffen. Bei mehreren Treffern gewinnt der mit `detect`-Treffer, dann die kleinere `priority`. Ohne Treffer scrollt der Audit etwas und prueft noch einmal, danach laesst sich die CMP in der Status Bar auswaehlen oder in den manuellen Modus wechseln.
 2. **Pre-Consent** -- dataLayer, Third-Party-Requests, Consent Mode (gcs/gcd), Cookies, localStorage, SST-Erkennung
 2b. **Deep Analysis** (nach jeder Phase, sofern nicht `--no-payload-analysis`) -- CSP-Violations sammeln (blockierte Tracking-Requests), Stape Custom Loader Transport dekodieren (Base64-codierte Google-URLs; beim Loader v2.1 zusaetzlich per XOR verschleiert, Schluessel aus dem Dateinamen), TAGGRS Custom Loader Transport erkennen (AES-verschluesselter Envelope -- nur Existenznachweis, keine Entschluesselung), Enhanced Conversions / Dynamic Remarketing / Meta CAPI aus Request-Payloads erkennen
 3. **Post-Accept** -- CMP Accept klicken, Diffs gegenueber Pre-Consent erfassen
@@ -148,11 +156,11 @@ Eine rote Status Bar im Browser zeigt den aktuellen Fortschritt in Echtzeit. Sie
    - eigener `reject`-Selektor oder `rejectSteps`: automatischer Klick
    - `acceptOnly: true` (CMP bietet keine Ablehnung): Der Durchlauf entfaellt, der Report weist Post-Reject als "nicht geprueft" aus
    - kein `reject`-Selektor und kein `acceptOnly`: manueller Modus fuer diesen Schritt
-6. **Report** -- Markdown-Ausgabe nach `reports/<project>/audit-<YYYY-MM-DD-HHMM>.md`
+6. **Report** -- Markdown-Ausgabe nach `reports/<project>/audit-<host>-<YYYY-MM-DD-HHMM>.md`
 
 ### Manueller Modus
 
-Wenn die CMP-Auto-Erkennung fehlschlaegt oder per Skip-Button uebersprungen wird, erscheint eine Consent Card:
+Wenn die CMP-Auto-Erkennung fehlschlaegt oder per "Manueller Modus" bzw. "Manuell übernehmen" uebersprungen wird, erscheint eine Consent Card:
 
 ![Consent Card fuer manuelle Consent-Bestaetigung](images/consent-card.png)
 
@@ -171,7 +179,7 @@ Der generierte Report enthaelt:
 - **E-Commerce-Pfad** -- dataLayer-Events und Tracker pro Schritt (Kategorie bis Checkout), inkl. Consent Mode Status pro Step
 - **Produktdaten-Analyse** -- Format-Erkennung (GA4/UA/Proprietary), Konsistenz-Check ueber alle E-Commerce-Schritte, fehlende Events
 - **CSP-Blockaden** (nur wenn die CSP etwas blockiert hat) -- blockierte Ressourcen mit Direktive und zugeordnetem Dienst, inkl. Inline-Skripten und `eval`. Blockierte Tracker zaehlen in den Tracker-Tabellen nicht als aktiv
-- **Requests je Dienst** -- jeder Tracking-Request wird mit den Parsern unter `pii-lib/` ausgewertet (dieselben 16 Dienste wie im DevTools-Panel der Browser-Extension) und je Dienst und Phase verdichtet: Events, Wert und Waehrung, Transaktion, Artikel, Nutzerdaten (welche Felder, ob gehasht, teils oder ganz im Klartext -- nie die Werte) und das Consent-Signal des Requests (`gcs`/`gcd`, UET `asc`, Meta LDU, OpenAI). Google-Ads-Spiegelungen eines Signals (pagead, ccm, 1p-Kopien) zaehlen einmal. Damit faellt z.B. auf, wenn ein Pixel schon vor Consent gehashte E-Mail-Adressen sendet
+- **Requests je Dienst** -- jeder Tracking-Request wird mit den Parsern unter `pii-lib/` ausgewertet (dieselben 17 Dienste wie im DevTools-Panel der Browser-Extension) und je Dienst und Phase verdichtet: Events, Wert und Waehrung, Transaktion, Artikel, Nutzerdaten (welche Felder, ob gehasht, teils oder ganz im Klartext -- nie die Werte) und das Consent-Signal des Requests (`gcs`/`gcd`, UET `asc`, Meta LDU, OpenAI). Google-Ads-Spiegelungen eines Signals (pagead, ccm, 1p-Kopien) zaehlen einmal. Damit faellt z.B. auf, wenn ein Pixel schon vor Consent gehashte E-Mail-Adressen sendet
 - **Tracking Features** (nur wenn Findings vorhanden) -- Enhanced Conversions und Dynamic Remarketing (beide aus den GA4- und Google-Ads-Requests der Parser abgeleitet, inkl. gtag-Format `data=event;google_business_vertical;id`), Meta CAPI, Stape Custom Loader IDs. Warnt zusaetzlich, wenn die CSP per `form-action` oder `frame-src` den Formular-POST des Meta Pixels blockiert: Events ab 2048 Zeichen URL-Laenge (typisch Purchase mit Produktdaten) schickt das Pixel in Chrome nicht per Beacon, sondern per `<form>` in ein iframe an `facebook.com/tr` -- ohne Fallback, die Events gehen verloren, waehrend kleine Events wie PageView unauffaellig durchkommen
 - **OpenAI Ads Pixel** (nur wenn ein Pixel gefunden wurde) -- eigener Abschnitt, weil das Pixel seine Events im POST-Body batcht und dabei mehr ueber sich verraet als andere: Pixel-ID, Events je Consent-Phase (mit Betrag in Minor Units korrekt umgerechnet), der vom Pixel selbst gemeldete Consent-Zustand, die vom SDK **verworfenen** Events samt Grund sowie die User-Daten aufgeschluesselt nach Herkunft -- also ob die Website einen Identifier bewusst uebergeben oder das SDK ihn per Automatic Advanced Matching selbst von der Seite gelesen hat
 
@@ -184,7 +192,7 @@ Alle interaktiven Elemente (Dialoge, Click-Prompts, Selektor-Eingabe) werden als
 - **Dialoge** sind per Drag verschiebbar, falls sie CMP-Banner verdecken
 - **Click-Prompts** erscheinen als schwebende Card am unteren Rand ohne die Seite zu verdecken
 - **E-Commerce-Prompts** fuehren durch die interaktiven Schritte
-- **Status Bar** zeigt Phase, Fortschritt und CMP-Auswahl-Dropdown waehrend der Erkennung
+- **Status Bar** zeigt Phase, Fortschritt und, wenn keine CMP erkannt wurde, die CMP-Auswahl
 - Alle Einblendungen ueberstehen Neuladen und Navigation. Wird das Browserfenster geschlossen, bricht das Script mit einer Meldung ab (der Flow-Recorder wertet das bis dahin Aufgezeichnete aus)
 - Sie sind vom CSS und von der Content-Security-Policy der Seite unabhaengig und reagieren nur auf echte Klicks: Weder die Seite noch ihre iframes koennen einen Dialog beantworten
 
@@ -213,7 +221,7 @@ Oeffnet sich eine Seite in einem neuen Tab (Link mit `target="_blank"` oder per 
 - Der naechste Klick auf der Seite wird automatisch als Add-to-Cart erkannt
 - Falls der Klick eine Navigation ausloest (z.B. Redirect zum Warenkorb), werden dataLayer-Events von _beiden_ Seiten erfasst: die Events vor der Navigation (per Monkey-Patch) und die Events auf der neuen Seite
 
-Jeder Schritt ist per "Audit abschliessen" ueberspringbar. Der Report enthaelt nur die Schritte, die tatsaechlich durchlaufen wurden.
+"Audit abschliessen" beendet den E-Commerce-Pfad vorzeitig, einzelne Schritte lassen sich nicht ueberspringen. Der Report enthaelt nur die Schritte, die tatsaechlich durchlaufen wurden.
 
 ### 3. Tracking-Vergleich (compare.js)
 
@@ -243,7 +251,7 @@ Beispiel-Report: [Tracking-Vergleich](examples/compare-example-report.md)
 
 Waehrend `compare.js` zwei URLs **synchron in einem Lauf** vergleicht, dient der Flow-Vergleich dem **Vorher/Nachher ueber die Zeit** (z.B. GTM-/Consent-/Server-Side-Umstellung): Baseline jetzt aufzeichnen, nach der Umstellung erneut, dann das Delta bestimmen. Der Schwerpunkt liegt auf einem **mehrstufigen Checkout-Flow** (Startseite -> Produkt -> Warenkorb -> Checkout -> Adresse) und dem **Nachweis, welche personenbezogenen Felder (E-Mail, Telefon, Name, Adresse) an welchen Vendor** gehen -- inklusive gehashter Formen (Meta/TikTok Advanced Matching, GA4/Ads Enhanced Conversions).
 
-Die PII-/Event-Erkennung nutzt die vendored Parser unter `pii-lib/` (Snapshot aus der separaten Tracking-Auditor-Browser-Extension). Wie Parser, Vendor-Library und die Schwesterprojekte abgeglichen werden, steht in [abgleich/README.md](abgleich/README.md). Abgedeckt sind 16 Dienste: GA4, Meta, Microsoft UET, TikTok, Pinterest, Google Ads, Floodlight, LinkedIn, Reddit, Snapchat, HubSpot, Criteo, Taboola, Outbrain, Awin, OpenAI -- damit derselbe Umfang wie im DevTools-Panel der Extension. Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar, Seznam SEM) werden ueber `tracking-vendors.json` als Praesenz erkannt.
+Die PII-/Event-Erkennung nutzt die vendored Parser unter `pii-lib/` (Snapshot aus der separaten Tracking-Auditor-Browser-Extension). Wie Parser, Vendor-Library und die Schwesterprojekte abgeglichen werden, steht in [abgleich/README.md](abgleich/README.md). Abgedeckt sind 17 Dienste: GA4, Meta, Microsoft UET, TikTok, Pinterest, Google Ads, Floodlight, LinkedIn, Reddit, Snapchat, HubSpot, Criteo, Taboola, Outbrain, Awin, OpenAI, JENTIS -- damit derselbe Umfang wie im DevTools-Panel der Extension. Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar, Piwik PRO, Matomo, Seznam SEM) werden ueber `tracking-vendors.json` als Praesenz erkannt.
 
 Vier Parser (GA4, Meta, Google Ads, UET) bekommen zusaetzlich die URL der auditierten Seite und erkennen damit **First-Party-Transporte per eTLD+1-Vergleich**. Ohne diese Angabe kann kein Request als `first-party` gelten -- eine Klassifikation nach blosser URL-Form wuerde sonst Google-eigene Hosts wie `stats.g.doubleclick.net` faelschlich als eigenes Setup ausweisen.
 
@@ -278,7 +286,7 @@ node flow-delta.js \
 | | `--current` | ja | Snapshot-JSON des Nachher-Laufs |
 | | `--project` | ja | Projektname (Report-Pfad) |
 | `flow-recorder.js` | `--url` / `--project` / `--label` | ja | Live-Aufnahme statt HAR (Phasen-Overlay im Browser) |
-| | `--headless` | nein | Ohne sichtbaren Browser (Default: sichtbar) |
+| | `--headless` | nein | Ohne sichtbaren Browser; nur fuer automatisierte Tests, denn die Aufnahme wird im Browser bedient |
 
 **Ausgabe je Lauf:** `flow-<host>-<label>-<ts>-snapshot.json` (delta-freundliche Analyse, dauerhafte Grundlage fuer `flow-delta.js`), ein `-report.md` (Einzelreport) und das [geschwaerzte](#datenschutz-und-sicherheit) HAR. Der Delta-Report hebt neue/entfallene Tracker, **PII-Aenderungen pro Vendor**, Consent-Signale (`gcs`-Verteilung, G100-Pings) sowie Container-/Server-Side-Wechsel hervor.
 
@@ -381,7 +389,7 @@ Bei jedem Push und Pull Request laufen in GitHub Actions (`.github/workflows/tes
 | Job | Befehl | Was geprueft wird |
 |---|---|---|
 | `tests` | `npm test` | Klassifizierung, Tunnel-, CSP- und Consent-Auswertung, Regeln fuer `cmp-library.json`, dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Dazu Schwaerzung und Maskierung. Ohne Browser. |
-| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Phasen-Grenze am Klick, Ladefehler, Flow-Recorder, Report und HAR ohne Geheimnisse. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
+| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Phasen-Grenze am Klick, Ladefehler, CMP einlernen, gueltige Selektoren in der CMP-Bibliothek, Flow-Recorder, Report und HAR ohne Geheimnisse. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
 | `abgleich` | siehe [abgleich/README.md](abgleich/README.md) | Dienst-Erkennung gegen Extension, EC Data Validator und Stage in a Box |
 
 Aendert sich ein Report gewollt, die Baselines mit `npm run test:baseline` neu schreiben und den Diff unter `test/baselines/` pruefen, bevor er committet wird. Eine Aenderung an den Referenz-Requests des Abgleichs veraendert auch die Baselines.
@@ -390,7 +398,7 @@ Die Testseiten lassen sich lokal mit `node test-pages/server.mjs` (Port 4174) au
 
 ## Hinweise
 
-- Der Browser laeuft immer sichtbar (`headless: false`)
+- Der Browser laeuft sichtbar, weil er bedient wird
 - Der Reject-Durchlauf nutzt einen komplett separaten Browser-Prozess
 - Chromium startet mit Sandbox. Als root und in Containern ohne unprivilegierte Namespaces ist sie nicht verfuegbar, dann warnt das Script und startet ohne. Unbekannte Seiten besser nicht als root pruefen
 - Service Worker koennen dazu fuehren, dass Requests nicht erfasst werden (gtag nutzt SW wenn verfuegbar). Mit `--disable-sw` werden die der Seite deregistriert. Unter **Hinweise** nennt der Report auch Service Worker, die erst nach dem Consent oder aus einem iframe geladen wurden (z.B. vom Google-Tag)
@@ -414,6 +422,15 @@ Ein geschwaerztes HAR laesst sich mit `flow-analyze.js` erneut auswerten: Das Fe
 Inhalte der Website sind im Report maskiert (kein HTML, keine eingeschleusten Bilder oder Linktexte, keine zerlegten Tabellen) und begrenzt: dataLayer 20.000 Zeichen je Eintrag und 200.000 je Abschnitt, localStorage 200 Zeilen, Request-Bodies im HAR 1 MB. Kuerzungen sind vermerkt. `--project` muss unter `reports/` liegen, Unterordner sind erlaubt.
 
 ## Changelog
+
+### 2026-12-24 -- CMP einlernen und erkennen
+- **`learn.js`** speichert nur noch Selektoren, die genau den geklickten Button treffen und nach dem Neuladen der Seite noch gelten. IDs und Klassen mit Sonderzeichen (z.B. Tailwind) ergaben bisher ungueltige Selektoren. Von Hand eingegebene Selektoren mit mehreren Treffern bekommen eine Warnung.
+- Der Abgleich mit vorhandenen Eintraegen prueft den Banner auf der Seite statt aehnlicher Selektortexte und fragt nicht mehr fuer jeden zufaelligen Treffer nach. Neu: `--library`.
+- **Auto-Erkennung:** Hat ein Eintrag `detect`-Selektoren, muss einer davon treffen. Bisher genuegte bei einem einzelnen Treffer der Accept-Selektor, bei allgemeinen Klassen wie `.accept-all` konnte der Audit so den falschen Button klicken. Ohne sicheren Treffer nennt die Status Bar die moegliche CMP und bietet die Auswahl an.
+- `priority` entscheidet jetzt tatsaechlich, wenn mehrere Eintraege gleich gut passen.
+- `--cmp` findet jeden Eintrag auch ueber seinen Anzeigenamen (bisher scheiterten 30, z.B. "Tarte au citron").
+- CMP-Bibliothek: ungueltiger `detect`-Selektor bei Onepage Cookie Banner korrigiert.
+- Skill-Dateien heissen `SKILL.md`, wie Claude Code es erwartet.
 
 ### 2026-12-24 -- Datenschutz und Sicherheit
 - **Schwaerzung:** Reports, HAR-Dateien und Konsolenausgaben enthalten keine Zugangsdaten und keine erkannten Klartext-Nutzerdaten mehr, siehe [Datenschutz und Sicherheit](#datenschutz-und-sicherheit). Aeltere Reports und HARs koennen solche Daten noch enthalten.

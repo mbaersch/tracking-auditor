@@ -59,7 +59,7 @@ test('learn.js: Klick erfassen, Selektor bestaetigen, bestehenden Eintrag verwen
       { warte: 'REJECT-Button' }, { seite: '#fc_bd' }, { karte: 'Verwenden' }, { karte: 'Ja, verwenden' },
     ]);
     assert.equal(code, 0, out);
-    assert.match(out, /Verwende bestehenden Eintrag "Fakecentrics"/);
+    assert.match(out, /"Fakecentrics" wird verwendet/);
   });
   assert.equal(readFileSync(new URL('../../cmp-library.json', import.meta.url), 'utf-8'), vorher);
 });

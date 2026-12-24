@@ -12,8 +12,10 @@
  *
  * Optional:
  *   --cmp         CMP name (skips auto-detection if provided)
- *   --disable-sw  Deregister service workers via CDP
+ *   --disable-sw  Deregister service workers of the page before consent
  *   --ecom        Interactive E-Commerce mode (navigate manually in browser)
+ *   --har         Export all requests as (redacted) HAR
+ *   --no-payload-analysis  Skip CSP, payload and tunnel analysis
  *   --cookie      name=value, set before the first page load (repeatable)
  *
  * E-Commerce (--category activates the path):
@@ -35,7 +37,7 @@ import {
 import {
   getHostname, getSiteDomain, truncate, matchRequest, analyzeRequests, mergeSST,
 } from './lib/tracking-classify.js';
-import { rejectMode, directRejectSelector } from './lib/cmp.js';
+import { rejectMode, directRejectSelector, findCMPKey, scanCMPs, pickCMP } from './lib/cmp.js';
 import { createCollector } from './lib/collector.js';
 import { consentTransition, fullyGranted, withGcs } from './lib/consent-mode.js';
 import { buildHAR } from './lib/har.js';
@@ -828,63 +830,23 @@ async function waitForSettle(page, ms = 3000) {
 
 // ── CMP Detection ─────────────────────────────────────────────────────────────
 
-async function tryCMPSelectors(page, library, { signal } = {}) {
-  const entries = Object.entries(library);
-
-  // Paralleler Visibility-Check: alle CMPs gleichzeitig, kein Timeout
-  const visResults = await Promise.all(
-    entries.map(async ([, entry]) => {
-      try { return await page.locator(entry.accept).first().isVisible(); }
-      catch { return false; }
-    })
-  );
-  if (signal?.skipped) return [];
-
-  const matches = [];
-  for (let i = 0; i < entries.length; i++) {
-    if (visResults[i]) {
-      const [key, entry] = entries[i];
-      matches.push({ key, ...entry });
-    }
+/** Scannt die Seite und liefert die CMP, die der Audit automatisch bedienen darf, sonst null. */
+async function findCMP(page, library) {
+  const matches = await scanCMPs(page, library);
+  const cmp = pickCMP(matches);
+  if (matches.length > 1) console.log(`  ${matches.length} CMPs matchen: ${matches.map(m => m.name).join(', ')}`);
+  if (cmp) console.log(`  CMP erkannt: ${cmp.name} (${cmp.key})`);
+  else if (matches.length) {
+    console.log(`  Nur Accept-Selektor von ${matches.map(m => m.name).join(', ')} gefunden, aber keiner der detect-Selektoren – kein sicherer Treffer`);
   }
-  return matches;
-}
-
-async function disambiguateCMP(page, matches) {
-  if (matches.length === 0) return null;
-  if (matches.length === 1) {
-    console.log(`  CMP erkannt: ${matches[0].name} (${matches[0].key})`);
-    return matches[0];
-  }
-
-  // Mehrere CMPs matchen auf accept – detect-Selektoren prüfen
-  console.log(`  ${matches.length} CMPs matchen: ${matches.map(m => m.name).join(', ')}`);
-  console.log('  Disambiguierung via detect-Selektoren...');
-
-  for (const match of matches) {
-    if (!match.detect || !Array.isArray(match.detect)) continue;
-    for (const selector of match.detect) {
-      try {
-        const count = await page.locator(selector).count();
-        if (count > 0) {
-          console.log(`  CMP eindeutig: ${match.name} (${match.key}) via detect "${selector}"`);
-          return match;
-        }
-      } catch { /* selector invalid or not found */ }
-    }
-  }
-
-  // Fallback: ersten Match nehmen
-  console.log(`  WARNUNG: Keine detect-Disambiguierung möglich, verwende ersten Match: ${matches[0].name}`);
-  return matches[0];
+  return { cmp, unsure: cmp ? [] : matches };
 }
 
 async function detectCMP(page, library) {
   // Erster Durchlauf: paralleler Schnell-Scan
   await updateStatusBar(page, 'Phase 0', 'Schnell-Scan...', 'Prüfe bekannte CMPs');
-  let matches = await tryCMPSelectors(page, library);
-  let result = await disambiguateCMP(page, matches);
-  if (result) return result;
+  let { cmp, unsure } = await findCMP(page, library);
+  if (cmp) return cmp;
 
   // Scroll-Retry: manche CMPs (z.B. Borlabs) erscheinen erst nach Scroll
   console.log('  Kein CMP-Banner gefunden, versuche Scroll...');
@@ -892,16 +854,13 @@ async function detectCMP(page, library) {
   await page.evaluate(() => window.scrollBy(0, 400));
   await page.waitForTimeout(2000);
 
-  matches = await tryCMPSelectors(page, library);
-  result = await disambiguateCMP(page, matches);
-  if (result) {
-    console.log('  CMP nach Scroll erkannt!');
-    return result;
-  }
+  ({ cmp, unsure } = await findCMP(page, library));
+  if (cmp) return cmp;
 
   // Keine bekannte CMP gefunden – Dropdown zur Auswahl anzeigen, sonst manueller Modus
   console.log('  Keine bekannte CMP gefunden – zeige CMP-Auswahl...');
-  await updateStatusBar(page, 'Phase 0', 'CMP nicht erkannt', 'Bitte CMP wählen oder manueller Modus startet');
+  await updateStatusBar(page, 'Phase 0', 'CMP nicht erkannt',
+    unsure.length ? `Vielleicht ${unsure.slice(0, 3).map(m => m.name).join(' oder ')}?` : 'Bitte CMP wählen oder manueller Modus startet');
 
   const cmpEntries = Object.entries(library)
     .map(([key, entry]) => ({ key, name: entry.name || key }))
@@ -1937,8 +1896,8 @@ if (isMainModule) (async () => {
 
   if (cmpFlag) {
     // Direct lookup by key
-    const key = cmpFlag.toLowerCase().replace(/\s+/g, '-');
-    if (!library[key]) {
+    const key = findCMPKey(library, cmpFlag);
+    if (!key) {
       console.error(`CMP "${cmpFlag}" nicht in cmp-library.json gefunden.`);
       console.error(`Verfuegbare CMPs: ${Object.keys(library).join(', ')}`);
       process.exit(1);

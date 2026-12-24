@@ -54,16 +54,16 @@
 .claude/skills/*
 !.claude/skills/tagging-audit/
 .claude/skills/tagging-audit/*
-!.claude/skills/tagging-audit/skill.md
+!.claude/skills/tagging-audit/SKILL.md
 !.claude/skills/cmp-learn/
 .claude/skills/cmp-learn/*
-!.claude/skills/cmp-learn/skill.md
+!.claude/skills/cmp-learn/SKILL.md
 !.claude/skills/tracking-compare/
 .claude/skills/tracking-compare/*
-!.claude/skills/tracking-compare/skill.md
+!.claude/skills/tracking-compare/SKILL.md
 !.claude/skills/flow-compare/
 .claude/skills/flow-compare/*
-!.claude/skills/flow-compare/skill.md
+!.claude/skills/flow-compare/SKILL.md
 
 # GitHub Actions
 !.github/

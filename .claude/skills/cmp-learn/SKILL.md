@@ -44,12 +44,12 @@ node learn.js --url https://example.com --two-step-reject
 
 **Was passiert:** Ein sichtbarer Browser oeffnet sich und fuehrt interaktiv durch den Prozess:
 
-1. **Accept lernen:** Schwebende Card am unteren Rand -> User klickt Accept-Button -> Selektor wird erkannt und zur Bestaetigung angezeigt
+1. **Accept lernen:** Schwebende Card am unteren Rand -> User klickt Accept-Button -> eindeutiger Selektor wird ermittelt, zur Bestaetigung angezeigt und auf der neu geladenen Seite geprueft. Trifft er dort nicht (z.B. wechselnde ID), wird ein stabiler Selektor abgefragt
 2. **Shadow DOM:** Falls der Klick auf ein nicht-interaktives Element trifft, erscheint eine schwebende Hint-Card (kein Overlay). Die Seite bleibt fuer DevTools zugaenglich. User sucht den Selektor, klickt "Bereit", gibt ihn ein und er wird live validiert.
 3. **Reject lernen:** Frischer Browser-Kontext. Bei Shadow DOM wird gefragt ob der Reject-Button direkt sichtbar ist oder ein Zwischenschritt noetig ist (Two-Step). Bietet der Banner keine Ablehnung an, waehlt der User **Keine Ablehnung möglich** (`acceptOnly: true`, Audits lassen Post-Reject dann aus). Beim normalen Flow wird der Klick erfasst wie bei Accept.
-4. **Library-Matching:** Gelernte Selektoren werden gegen bestehende Library-Eintraege geprueft (Substring-Matching). Bei Match: User kann den existierenden Eintrag wiederverwenden (fertig) oder ein neues CMP anlegen.
-5. **Detect-Selektoren:** Automatischer Vorschlag von Container-IDs (z.B. `#usercentrics-root`, `#CybotCookiebotDialog`) aus der DOM-Umgebung. User kann bestaetigen, anpassen oder ueberspringen. Detect-Selektoren ermoeglichen Auto-Erkennung im Audit ohne `--cmp`.
-6. **CMP-Name + Priority:** Falls nicht via `--cmp` angegeben, wird Name und Priority in einem kombinierten Dialog abgefragt (Browser-Overlay oder Terminal). Priority reicht von 1 (sehr haeufig) bis 9 (sehr selten), Default ist 3 (normal). Sie bestimmt die Reihenfolge bei der Auto-Erkennung im Audit.
+4. **Library-Matching:** Die Eintraege der Library werden am Banner der Seite geprueft. Bei Match: User kann den existierenden Eintrag wiederverwenden (fertig) oder ein neues CMP anlegen.
+5. **Detect-Selektoren:** Automatischer Vorschlag von Container-IDs (z.B. `#usercentrics-root`, `#CybotCookiebotDialog`) aus der DOM-Umgebung. User kann bestaetigen, anpassen oder ueberspringen. Ein Detect-Selektor macht die Auto-Erkennung im Audit sicher: Ist einer hinterlegt, klickt der Audit nur, wenn er trifft.
+6. **CMP-Name + Priority:** Falls nicht via `--cmp` angegeben, wird Name und Priority in einem kombinierten Dialog abgefragt (Browser-Overlay oder Terminal). Priority reicht von 1 (sehr haeufig) bis 9 (sehr selten), Default ist 3 (normal). Sie entscheidet im Audit, wenn mehrere Eintraege gleich gut passen.
 7. **Speichern:** Alle Selektoren (accept, reject, rejectSteps, detect) werden in `cmp-library.json` gespeichert.
 
 ### 3. Ergebnis bestaetigen
@@ -63,4 +63,5 @@ Nach Abschluss: `cmp-library.json` lesen und die neuen Selektoren anzeigen. Best
 | `--url` | Seite mit CMP-Banner (Pflicht) |
 | `--cmp` | Name fuer die Library (optional, wird sonst interaktiv abgefragt) |
 | `--two-step-reject` | CLI-Override: Zweistufigen Reject erzwingen (wird bei Shadow DOM automatisch erfragt) |
+| `--library` | Andere Bibliotheksdatei statt `cmp-library.json`, z.B. zum Ausprobieren |
 | `--terminal` | Terminal-Modus statt Browser-UI (Legacy, nicht empfohlen) |

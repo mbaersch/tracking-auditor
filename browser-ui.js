@@ -66,7 +66,7 @@ export async function showSelectorResult(page, result, label) {
 export async function showCMPMatch(page, match) {
   const action = await dialog(page,
     div('title', '🔍 CMP erkannt'),
-    div('msg', 'Die eingegebenen Selektoren passen zu einem bekannten CMP:'),
+    div('msg', 'Zu diesem Banner passt ein vorhandener Eintrag der Bibliothek:'),
     div('code', `${match.name} (${match.key})`),
     div('detail', `Accept: ${match.accept}`),
     div('detail', `Reject: ${match.reject || (match.acceptOnly ? 'keine Ablehnung möglich' : '–')}`),
@@ -75,7 +75,7 @@ export async function showCMPMatch(page, match) {
 }
 
 /** Selektor eingeben; uebernommen wird er erst, wenn er auf der Seite ein Element trifft. */
-export async function showTextInput(page, label, placeholder = 'z.B. #btn-accept oder .my-class') {
+export async function showTextInput(page, label, { placeholder = 'z.B. #btn-accept oder .my-class', firstOnly = true } = {}) {
   const tree = (value = '', note = null, valid = false) => [
     div('title', `✏️ ${label}`),
     div('msg', 'Selektor manuell eingeben (wird gegen die Seite validiert):'),
@@ -100,7 +100,8 @@ export async function showTextInput(page, label, placeholder = 'z.B. #btn-accept
         try { count = await page.locator(selector).count(); } catch (err) { error = ` (${err.message.split('\n')[0]})`; }
         if (!count) return overlay.update(tree(selector, `Kein Element gefunden${error}`));
         if (action === 'use') return resolve(selector);
-        return overlay.update(tree(selector, `${count} Element(e) gefunden`, true));
+        return overlay.update(tree(selector, count > 1 && firstOnly
+          ? `⚠ ${count} Elemente gefunden, geklickt wird das erste. Besser genauer eingrenzen.` : `${count} Element(e) gefunden`, true));
       },
     });
   });
@@ -147,12 +148,30 @@ function describeNextClick(stableAttrs) {
 
       const interactive = ['BUTTON', 'A', 'INPUT', 'SELECT'].includes(t.tagName) || t.getAttribute('role') === 'button';
       const el = interactive ? t : t.closest('button, a, [role="button"], input[type="button"], input[type="submit"]') || t;
-      const attrs = [...el.attributes].filter(a => a.name.startsWith('data-')).map(a => ({ name: a.name, css: `[${a.name}="${a.value}"]` }));
+      const quote = (value) => value.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ');
+      const attrs = [...el.attributes].filter(a => a.name.startsWith('data-')).map(a => ({ name: a.name, css: `[${a.name}="${quote(a.value)}"]` }));
       const stableDataAttr = attrs.find(a => stableAttrs.includes(a.name))?.css || null;
-      const classes = typeof el.className === 'string' && el.className.trim() ? '.' + el.className.trim().split(/\s+/).join('.') : null;
-      const tag = el.tagName.toLowerCase();
+      const byId = (node) => `#${CSS.escape(node.id)}`;
+      const classes = el.classList.length ? [...el.classList].map(c => `.${CSS.escape(c)}`).join('') : null;
+      const tag = el.localName;
+      const unique = (s) => document.querySelectorAll(s).length === 1;
+
+      // Der Audit klickt den ersten Treffer, deshalb muss der Selektor eindeutig sein:
+      // zuerst Merkmale des Buttons, dann mit umgebendem Container, zuletzt der Pfad.
+      const own = [stableDataAttr, classes, classes && tag + classes, tag].filter(Boolean);
+      const candidates = [el.id && byId(el), ...own.slice(0, -1)].filter(Boolean);
+      const path = [];
+      for (let node = el; node && node !== document.body; node = node.parentElement) {
+        if (node !== el && node.id && unique(byId(node))) {
+          candidates.push(...own.map(s => `${byId(node)} ${s}`), [byId(node), ...path].join(' > '));
+        }
+        const twins = [...(node.parentElement?.children ?? [])].filter(n => n.localName === node.localName);
+        path.unshift(CSS.escape(node.localName) + (twins.length > 1 ? `:nth-of-type(${twins.indexOf(node) + 1})` : ''));
+      }
+      candidates.push(['body', ...path].join(' > '));
       resolve({
-        selector: (el.id ? `#${el.id}` : null) || stableDataAttr || classes || tag,
+        selector: candidates.find(unique) ?? candidates.at(-1),
+        interactive: el.matches('button, a, input, select, [role="button"]'),
         id: el.id || null,
         stableDataAttr,
         allDataAttrs: attrs.map(a => a.css),

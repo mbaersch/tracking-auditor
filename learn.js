@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 
 /**
- * learn.js – Collect accept/reject button selectors for known CMPs
+ * learn.js – Accept-/Reject-Selektoren einer CMP einlernen
  *
  * Usage:
- *   node learn.js --url https://example.com [--cmp "Usercentrics"]
+ *   node learn.js --url https://example.com [options]
  *
- * Default: Browser-UI overlay for interaction.
- * --terminal: Uses readline (old behavior).
+ * Optional:
+ *   --cmp "<Name>"      Name fuer die Bibliothek (sonst wird er am Ende abgefragt)
+ *   --two-step-reject   Ablehnen liegt erst auf der zweiten Ebene des Banners
+ *   --library <datei>   Andere Bibliothek statt cmp-library.json
+ *   --terminal          Eingaben im Terminal statt im Browser
  *
- * Opens a visible browser and waits for you to click accept, then reject.
- * Automatically detects Shadow DOM CMPs and falls back to manual selector
- * input with Playwright verification. Saves both selectors to cmp-library.json.
+ * Oeffnet einen sichtbaren Browser und wartet auf den Klick auf Accept, dann auf Reject.
+ * Jeder Selektor wird auf einer frisch geladenen Seite geprueft, bevor er gespeichert wird.
+ * Buttons im Shadow DOM lassen sich nicht per Klick erfassen, dort wird der Selektor eingegeben.
  */
 
 import { chromium } from './lib/playwright.js';
@@ -23,13 +26,10 @@ import {
   showMessage, showClickPrompt, showSelectorResult,
   showTextInput, showConfirm, showCMPMatch, showCMPNameInput, showRejectChoice, showShadowDomHint, waitForClick,
 } from './browser-ui.js';
+import { cmpKey, findCMPKey, scanCMPs } from './lib/cmp.js';
+import { openPage } from './lib/page-load.js';
 import { errorText } from './lib/overlay.js';
 import { redactText } from './lib/redact.js';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const LIBRARY_PATH = resolve(__dirname, 'cmp-library.json');
-
-const INTERACTIVE_TAGS = ['BUTTON', 'A', 'INPUT', 'SELECT'];
 
 // ── CLI args ──────────────────────────────────────────────────────────────────
 
@@ -37,673 +37,286 @@ const args = process.argv.slice(2);
 const get = (flag) => { const i = args.indexOf(flag); return i !== -1 ? args[i + 1] : null; };
 
 const url = get('--url');
-let cmpName = get('--cmp');
-const twoStepReject = args.indexOf('--two-step-reject') !== -1;
-const useTerminal = args.indexOf('--terminal') !== -1;
+const cmpFlag = get('--cmp');
+const twoStepReject = args.includes('--two-step-reject');
+const useTerminal = args.includes('--terminal');
+const libraryPath = get('--library')
+  ? resolve(get('--library'))
+  : resolve(dirname(fileURLToPath(import.meta.url)), 'cmp-library.json');
 
 if (!url) {
-  console.error('Usage: node learn.js --url <url> [--cmp "<CMP Name>"] [--two-step-reject] [--terminal]');
+  console.error('Usage: node learn.js --url <url> [--cmp "<CMP Name>"] [--two-step-reject] [--library <datei>] [--terminal]');
   process.exit(1);
 }
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+// Name steht spaeter in Overlay und Report-Tabelle, siehe test/cmp-library.test.js
+const VALID_NAME = /^[^<>"\r\n|]{1,60}$/;
+const NAME_HINT = 'Der CMP-Name darf 1 bis 60 Zeichen lang sein, ohne < > " |';
 
-function loadLibrary() {
-  if (!existsSync(LIBRARY_PATH)) return {};
-  return JSON.parse(readFileSync(LIBRARY_PATH, 'utf-8'));
-}
+// ── Eingaben: im Browser-Overlay oder im Terminal ─────────────────────────────
 
-function saveLibrary(lib) {
-  writeFileSync(LIBRARY_PATH, JSON.stringify(lib, null, 2), 'utf-8');
-}
+const browserUI = {
+  click: (page, label, { allowNone }) =>
+    showClickPrompt(page, label, { noneLabel: allowNone ? 'Keine Ablehnung möglich' : null }),
+  confirmClick: async (page, result, label) => (await showSelectorResult(page, result, label)).confirmed,
+  selector: async (page, label, { shadowDom, ...options } = {}) => {
+    if (shadowDom) await showShadowDomHint(page, label);
+    return showTextInput(page, `${label}-Selektor eingeben`, options);
+  },
+  rejectWay: showRejectChoice,
+  message: (page, text) => showMessage(page, text, { title: 'CMP einlernen' }),
+  confirm: showConfirm,
+  useExisting: async (page, match) => (await showCMPMatch(page, match)).useExisting,
+  nameAndPriority: showCMPNameInput,
+};
 
-function prompt(question) {
+/** Zeile von stdin; `signal` nimmt die Frage zurueck, wenn die Antwort anderswo gefallen ist. */
+function prompt(question, { signal } = {}) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((res) => rl.question(question, (ans) => { rl.close(); res(ans.trim()); }));
+  return new Promise((ok, fail) => {
+    rl.question(question, (answer) => { ok(answer.trim()); rl.close(); });
+    rl.on('close', () => fail(new Error('Eingabe beendet.')));
+    signal?.addEventListener('abort', () => { ok(null); rl.close(); });
+  });
 }
+const yes = async (question) => /^(j|ja|y|yes)$/i.test(await prompt(`${question} [j/N] `));
 
-function isPlausibleResult(result) {
-  if (['div', 'span', 'section', 'aside'].includes(result.tag)) return false;
-  if (INTERACTIVE_TAGS.includes(result.tag.toUpperCase())) return true;
-  if (result.stableDataAttr) return true;
-  return false;
-}
+const terminalUI = {
+  async click(page, label, { allowNone }) {
+    const answered = new AbortController();
+    const hint = `(Reagiert nichts, liegt der Button im Shadow DOM: Enter druecken${allowNone ? '; bietet der Banner keine Ablehnung: "none"' : ''}) `;
+    console.log(`\n→ Bitte den ${label}-Button im Browser klicken.`);
+    try {
+      return await Promise.race([
+        waitForClick(page),
+        prompt(`  ${hint}`, { signal: answered.signal }).then(line => (allowNone && /^none$/i.test(line ?? '') ? { none: true } : null)),
+      ]);
+    } finally {
+      answered.abort();
+    }
+  },
+  async confirmClick(_page, result) {
+    console.log(`\n✓ Klick erfasst: ${result.selector}`);
+    console.log(`  Tag: ${result.tag} | Text: ${result.text ?? '—'} | Klassen: ${result.classes ?? '—'} | Data-Attribute: ${result.allDataAttrs.join(', ') || '—'}`);
+    return !/^n/i.test(await prompt('  Verwenden? [J/n] '));
+  },
+  async selector(page, label, { shadowDom, firstOnly = true } = {}) {
+    if (shadowDom) console.log(`\n  Bitte den ${label}-Button in den DevTools suchen und seinen Selektor kopieren.`);
+    for (;;) {
+      const input = await prompt(`  ${label}-Selektor: `);
+      if (!input) continue;
+      const count = await page.locator(input).count().catch(() => 0);
+      if (!count) { console.log('  ✗ Kein Element gefunden oder Selektor ungueltig.'); continue; }
+      if (count === 1 || !firstOnly) return input;
+      if (await yes(`  ⚠ ${count} Elemente gefunden, geklickt wird das erste. Trotzdem verwenden?`)) return input;
+    }
+  },
+  async rejectWay() {
+    const answer = await prompt('\n  Ist der Ablehnen-Button direkt sichtbar? (none = keine Ablehnung moeglich) [J/n/none] ');
+    return /^none$/i.test(answer) ? 'none' : /^n/i.test(answer) ? 'two-step' : 'direct';
+  },
+  message: async (_page, text) => console.log(`\n  ${text}`),
+  confirm: (_page, text) => yes(`\n  ${text}`),
+  useExisting: (_page, match) => {
+    console.log(`\n  Vorhandener Eintrag: ${match.name} (${match.key})\n    Accept: ${match.accept}\n    Reject: ${match.reject || '–'}`);
+    return yes('  Diesen Eintrag verwenden?');
+  },
+  async nameAndPriority() {
+    const name = await prompt('\nCMP-Name: ');
+    return { name, priority: Number(await prompt('Priority (1 = sehr haeufig, 3 = normal, 9 = sehr selten) [3]: ')) || 3 };
+  },
+};
 
-async function verifySelector(page, selector) {
+const ui = useTerminal ? terminalUI : browserUI;
+
+// ── Selektoren lernen ─────────────────────────────────────────────────────────
+
+let browser;
+
+/** Fuehrt fn auf einer frisch geladenen Seite ohne Cookies aus, der Banner ist also wieder da. */
+async function withFreshPage(fn) {
+  const context = await browser.newContext({ viewport: null });
   try {
-    return await page.locator(selector).count();
-  } catch {
-    return 0;
+    const page = await context.newPage();
+    const load = await openPage(page, url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (load.error) throw new Error(`${url} konnte nicht geladen werden: ${load.error}`);
+    await page.waitForTimeout(1500);
+    return await fn(page);
+  } finally {
+    await context.close();
   }
 }
+
+/** Sichtbar wie im Audit: erster Treffer, bei Bedarf nach Scrollen. */
+async function isVisible(page, selector) {
+  const button = page.locator(selector).first();
+  const appears = (timeout) => button.waitFor({ state: 'visible', timeout }).then(() => true, () => false);
+  if (await appears(4000)) return true;
+  await page.evaluate(() => window.scrollBy(0, 400));
+  return appears(3000);
+}
+
+/** Oeffnet die zweite Ebene des Banners. */
+const openLayer = (selector) => async (page) => {
+  await isVisible(page, selector);
+  await page.locator(selector).first().click({ timeout: 10000 });
+  await page.waitForTimeout(2000);
+};
+const nothing = async () => {};
+
+/** Selektor von Hand, auf einer frischen Seite. */
+const enterSelector = (label, { prepare = nothing, shadowDom = false } = {}) => withFreshPage(async (page) => {
+  await prepare(page);
+  return { selector: await ui.selector(page, label, { shadowDom }), shadowDom };
+});
 
 /**
- * Terminal-mode manual selector input (old behavior).
+ * Lernt einen Button per Klick und prueft den Selektor nach dem Neuladen: IDs und Klassen,
+ * die sich je Aufruf aendern, wuerden im Audit nichts treffen.
+ * @returns {Promise<{selector: string, shadowDom: boolean} | {none: true}>}
  */
-async function manualSelectorInput(page, label) {
-  console.log(`\n⚠ Click captured on a non-interactive element (likely Shadow DOM).`);
-  console.log(`  Open DevTools, find the ${label} button, and copy its selector.`);
+async function learnButton(label, { prepare = nothing, allowNone = false } = {}) {
+  const clicked = await withFreshPage(async (page) => {
+    await prepare(page);
+    const result = await ui.click(page, label, { allowNone });
+    if (result?.none) return result;
+    if (!result?.interactive) return { shadowDom: true };
+    return await ui.confirmClick(page, result, label) ? { selector: result.selector } : {};
+  });
+  if (clicked.none) return clicked;
+  if (!clicked.selector) return enterSelector(label, { prepare, shadowDom: !!clicked.shadowDom });
 
-  while (true) {
-    const input = await prompt(`  Enter selector for ${label} button: `);
-    if (!input) continue;
-
-    const count = await verifySelector(page, input);
-    if (count > 0) {
-      console.log(`  ✓ Selector verified – found ${count} matching element(s).`);
-      return input;
-    } else {
-      console.log(`  ✗ No elements found for "${input}". Try again.`);
-    }
-  }
+  return withFreshPage(async (page) => {
+    await prepare(page);
+    const { selector } = clicked;
+    if (await isVisible(page, selector)) return { selector, shadowDom: false };
+    console.log(`  ⚠ ${selector} trifft nach dem Neuladen keinen sichtbaren Button`);
+    await ui.message(page, `Der Selektor "${selector}" trifft nach dem Neuladen keinen sichtbaren Button. Er aendert sich vermutlich bei jedem Aufruf. Bitte einen stabilen Selektor eingeben.`);
+    return { selector: await ui.selector(page, label), shadowDom: false };
+  });
 }
 
-// ── Core flow: Terminal mode ──────────────────────────────────────────────────
+/** @returns {Promise<{reject: string|null, acceptOnly?: true, rejectSteps?: string[]}>} */
+async function learnReject(accept) {
+  const learn = accept.shadowDom ? (label, options) => enterSelector(label, { ...options, shadowDom: true }) : learnButton;
+  const way = twoStepReject ? 'two-step' : accept.shadowDom ? await withFreshPage(ui.rejectWay) : 'direct';
+  if (way === 'none') return { reject: null, acceptOnly: true };
 
-async function learnSelectorTerminal(browser, page, label, { allowNone = false } = {}) {
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1500);
-
-  console.log(`\n→ Browser is open. Please click the ${label} button now...`);
-  console.log(`  (If nothing happens after clicking, the CMP uses Shadow DOM – just press Enter)`);
-  if (allowNone) console.log(`  (If the banner offers no ${label} option, type "none" and press Enter)`);
-
-  const result = await Promise.race([
-    waitForClick(page),
-    new Promise(res => {
-      const rl = readline.createInterface({ input: process.stdin });
-      rl.once('line', (line) => { rl.close(); res(allowNone && line.trim().toLowerCase() === 'none' ? { none: true } : null); });
-    }),
-  ]);
-  if (result?.none) return { none: true };
-
-  if (!result || !isPlausibleResult(result)) {
-    if (result) console.log(`\n⚠ Click landed on <${result.tag}> – likely Shadow DOM.`);
-    console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
-    const freshContext = await browser.newContext({ viewport: null });
-    const freshPage = await freshContext.newPage();
-    await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-    await freshPage.waitForTimeout(1500);
-    const selector = await manualSelectorInput(freshPage, label);
-    await freshContext.close();
-    return { selector, shadowDom: true };
-  }
-
-  console.log(`\n✓ Click captured:`);
-  console.log(`  Selector   : ${result.selector}`);
-  console.log(`  ID         : ${result.id ?? '—'}`);
-  console.log(`  Data attrs : ${result.allDataAttrs?.join(', ') || '—'}`);
-  console.log(`  Classes    : ${result.classes ?? '—'}`);
-  console.log(`  Tag        : ${result.tag}`);
-  console.log(`  Text       : ${result.text ?? '—'}`);
-
-  const confirmed = await prompt('\n  Use this selector? [Y/n] ');
-  if (confirmed.toLowerCase() === 'n') {
-    console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
-    const freshContext = await browser.newContext({ viewport: null });
-    const freshPage = await freshContext.newPage();
-    await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-    await freshPage.waitForTimeout(1500);
-    const selector = await manualSelectorInput(freshPage, label);
-    await freshContext.close();
-    return { selector, shadowDom: false };
-  }
-
-  return { selector: result.selector, shadowDom: false };
-}
-
-async function learnTwoStepRejectTerminal(browser, url) {
-  const context = await browser.newContext({ viewport: null });
-  const page = await context.newPage();
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1500);
-
-  let step1Selector;
-
-  console.log(`\n→ TWO-STEP REJECT: Bitte klicke den Settings/More-Button (1. Schritt)...`);
-  console.log(`  (Wenn nichts passiert, drücke Enter für manuelle Eingabe)`);
-
-  const result1 = await Promise.race([
-    waitForClick(page),
-    new Promise(res => {
-      const rl = readline.createInterface({ input: process.stdin });
-      rl.once('line', () => { rl.close(); res(null); });
-    }),
-  ]);
-
-  if (!result1 || !isPlausibleResult(result1)) {
-    if (result1) console.log(`\n⚠ Click landed on <${result1.tag}> – likely Shadow DOM.`);
-    console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
-    const freshContext = await browser.newContext({ viewport: null });
-    const freshPage = await freshContext.newPage();
-    await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-    await freshPage.waitForTimeout(1500);
-    step1Selector = await manualSelectorInput(freshPage, 'SETTINGS/MORE (Step 1)');
-    await freshContext.close();
+  if (way === 'two-step') {
+    const step1 = (await learn('SETTINGS/MORE (Step 1)')).selector;
+    const step2 = (await learn('REJECT (Step 2)', { prepare: openLayer(step1) })).selector;
+    // Derselbe Selektor wie Accept wuerde im Audit zustimmen statt abzulehnen.
+    if (step2 !== accept.selector) return { reject: step2, rejectSteps: [step1, step2] };
   } else {
-    // Step 1 auto-detected
-    console.log(`\n✓ Click captured: ${result1.selector} (${result1.text ?? '—'})`);
-    const confirmed1 = await prompt('\n  Use this selector for Step 1? [Y/n] ');
-    if (confirmed1.toLowerCase() === 'n') {
-      console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
-      const freshContext = await browser.newContext({ viewport: null });
-      const freshPage = await freshContext.newPage();
-      await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-      await freshPage.waitForTimeout(1500);
-      step1Selector = await manualSelectorInput(freshPage, 'SETTINGS/MORE (Step 1)');
-      await freshContext.close();
-    } else {
-      step1Selector = result1.selector;
-    }
+    const result = await learn('REJECT', { allowNone: true });
+    if (result.none) return { reject: null, acceptOnly: true };
+    if (result.selector !== accept.selector) return { reject: result.selector };
   }
-
-  // Fresh context, execute step 1 to reveal step 2
-  await context.close();
-  const ctx2 = await browser.newContext({ viewport: null });
-  const pg2 = await ctx2.newPage();
-  await pg2.goto(url, { waitUntil: 'domcontentloaded' });
-  await pg2.waitForTimeout(1500);
-
-  console.log(`\n  Klicke Step 1 (${step1Selector}) um zweiten Layer zu oeffnen...`);
-  await pg2.locator(step1Selector).first().click({ timeout: 10000 });
-  await pg2.waitForTimeout(2000);
-
-  let step2Selector;
-
-  console.log(`\n→ TWO-STEP REJECT: Bitte klicke den Reject-Button (2. Schritt)...`);
-  console.log(`  (Wenn nichts passiert, drücke Enter für manuelle Eingabe)`);
-
-  const result2 = await Promise.race([
-    waitForClick(pg2),
-    new Promise(res => {
-      const rl = readline.createInterface({ input: process.stdin });
-      rl.once('line', () => { rl.close(); res(null); });
-    }),
-  ]);
-
-  if (!result2 || !isPlausibleResult(result2)) {
-    if (result2) console.log(`\n⚠ Click landed on <${result2.tag}> – likely Shadow DOM.`);
-    step2Selector = await manualSelectorInput(pg2, 'REJECT (Step 2)');
-  } else {
-    console.log(`\n✓ Click captured: ${result2.selector} (${result2.text ?? '—'})`);
-    const confirmed2 = await prompt('\n  Use this selector for Step 2? [Y/n] ');
-    if (confirmed2.toLowerCase() === 'n') {
-      step2Selector = await manualSelectorInput(pg2, 'REJECT (Step 2)');
-    } else {
-      step2Selector = result2.selector;
-    }
-  }
-
-  await ctx2.close();
-
-  console.log(`\n✓ Two-Step Reject gelernt:`);
-  console.log(`  Step 1 (Settings/More): ${step1Selector}`);
-  console.log(`  Step 2 (Reject):        ${step2Selector}`);
-  return [step1Selector, step2Selector];
+  console.log('  ⚠ Reject-Selektor entspricht dem Accept-Selektor und wird nicht gespeichert (Audit fragt Reject dann manuell ab).');
+  return { reject: null };
 }
 
-// ── Core flow: Browser-UI mode ────────────────────────────────────────────────
-
-async function learnSelectorBrowserUI(browser, page, label, { allowNone = false } = {}) {
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1500);
-
-  const result = await showClickPrompt(page, label, { noneLabel: allowNone ? 'Keine Ablehnung möglich' : null });
-  if (result.none) return { none: true };
-
-  if (!result || !isPlausibleResult(result)) {
-    console.log(`  Shadow DOM erkannt – neuer Browser-Kontext wird erstellt...`);
-    const freshContext = await browser.newContext({ viewport: null });
-    const freshPage = await freshContext.newPage();
-    await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-    await freshPage.waitForTimeout(1500);
-    if (result) {
-      await showShadowDomHint(freshPage, label);
+/** IDs der Elemente um den Accept-Button, von innen nach aussen, auch ueber Shadow-Grenzen. */
+function surroundingIds(page, selector) {
+  return page.locator(selector).first().evaluate((el) => {
+    const ids = [];
+    for (let node = el.parentNode; node && node !== document.body; node = node.parentNode ?? node.host) {
+      if (node.id) ids.push(`#${CSS.escape(node.id)}`);
     }
-    const selector = await showTextInput(freshPage, `${label}-Selektor eingeben`);
-    await freshContext.close();
-    return { selector, shadowDom: true };
-  }
-
-  const { confirmed } = await showSelectorResult(page, result, label);
-  if (!confirmed) {
-    console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
-    const freshContext = await browser.newContext({ viewport: null });
-    const freshPage = await freshContext.newPage();
-    await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-    await freshPage.waitForTimeout(1500);
-    const selector = await showTextInput(freshPage, `${label}-Selektor eingeben`);
-    await freshContext.close();
-    return { selector, shadowDom: false };
-  }
-
-  return { selector: result.selector, shadowDom: false };
+    return ids;
+  }).catch(() => []);
 }
 
-async function learnTwoStepRejectBrowserUI(browser, url) {
-  const context = await browser.newContext({ viewport: null });
-  const page = await context.newPage();
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1500);
-
-  let step1Selector;
-
-  // Step 1: Settings/More button
-  await showMessage(page, 'Two-Step Reject: Bitte klicke den Settings/More-Button (1. Schritt).', { title: 'Two-Step Reject' });
-
-  const result1 = await showClickPrompt(page, 'SETTINGS/MORE (Step 1)');
-
-  if (!result1 || !isPlausibleResult(result1)) {
-    console.log(`  Shadow DOM erkannt – neuer Browser-Kontext wird erstellt...`);
-    const freshContext = await browser.newContext({ viewport: null });
-    const freshPage = await freshContext.newPage();
-    await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-    await freshPage.waitForTimeout(1500);
-    if (result1) {
-      await showShadowDomHint(freshPage, 'SETTINGS/MORE (Step 1)');
-    }
-    step1Selector = await showTextInput(freshPage, 'Settings/More-Selektor eingeben (Step 1)');
-    await freshContext.close();
-  } else {
-    const { confirmed } = await showSelectorResult(page, result1, 'SETTINGS/MORE (Step 1)');
-    if (!confirmed) {
-      console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
-      const freshContext = await browser.newContext({ viewport: null });
-      const freshPage = await freshContext.newPage();
-      await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-      await freshPage.waitForTimeout(1500);
-      step1Selector = await showTextInput(freshPage, 'Settings/More-Selektor eingeben (Step 1)');
-      await freshContext.close();
-    } else {
-      step1Selector = result1.selector;
-    }
+async function learnDetect(page, acceptSelector) {
+  const [suggestion, ...others] = await surroundingIds(page, acceptSelector);
+  if (suggestion) {
+    const more = others.length ? `\nWeitere: ${others.join(', ')}` : '';
+    if (await ui.confirm(page, `Detect-Selektor "${suggestion}" verwenden?${more}`)) return [suggestion];
   }
-
-  // Fresh context, execute step 1 to reveal step 2
-  await context.close();
-  const ctx2 = await browser.newContext({ viewport: null });
-  const pg2 = await ctx2.newPage();
-  await pg2.goto(url, { waitUntil: 'domcontentloaded' });
-  await pg2.waitForTimeout(1500);
-
-  console.log(`  Klicke Step 1 (${step1Selector}) um zweiten Layer zu oeffnen...`);
-  await pg2.locator(step1Selector).first().click({ timeout: 10000 });
-  await pg2.waitForTimeout(2000);
-
-  let step2Selector;
-
-  // Step 2: Reject button
-  await showMessage(pg2, 'Zweiter Layer geoeffnet. Bitte klicke den Reject-Button (2. Schritt).', { title: 'Two-Step Reject' });
-
-  const result2 = await showClickPrompt(pg2, 'REJECT (Step 2)');
-
-  if (!result2 || !isPlausibleResult(result2)) {
-    // Seite neu laden + Step 1 erneut klicken damit zweiter Layer wieder sichtbar ist
-    await pg2.goto(url, { waitUntil: 'domcontentloaded' });
-    await pg2.waitForTimeout(1500);
-    await pg2.locator(step1Selector).first().click({ timeout: 10000 });
-    await pg2.waitForTimeout(2000);
-    if (result2) {
-      await showShadowDomHint(pg2, 'REJECT (Step 2)');
-    }
-    step2Selector = await showTextInput(pg2, 'Reject-Selektor eingeben (Step 2)');
-  } else {
-    const { confirmed } = await showSelectorResult(pg2, result2, 'REJECT (Step 2)');
-    if (!confirmed) {
-      step2Selector = await showTextInput(pg2, 'Reject-Selektor eingeben (Step 2)');
-    } else {
-      step2Selector = result2.selector;
-    }
-  }
-
-  await ctx2.close();
-
-  console.log(`\n✓ Two-Step Reject gelernt:`);
-  console.log(`  Step 1 (Settings/More): ${step1Selector}`);
-  console.log(`  Step 2 (Reject):        ${step2Selector}`);
-  return [step1Selector, step2Selector];
+  const question = suggestion ? 'Eigenen Detect-Selektor eingeben?' : 'Kein Detect-Vorschlag gefunden. Manuell eingeben?';
+  return await ui.confirm(page, question)
+    ? [await ui.selector(page, 'Detect', { placeholder: suggestion || 'z.B. #cookie-banner', firstOnly: false })] : [];
 }
 
-// ── Shared ────────────────────────────────────────────────────────────────────
-
-async function launchFresh() {
-  const browser = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
-  const context = await browser.newContext({ viewport: null });
-  const page = await context.newPage();
-  return { browser, page };
-}
-
-function selectorsOverlap(a, b) {
-  if (!a || !b) return false;
-  return a === b || a.includes(b) || b.includes(a);
-}
-
-function findLibraryMatches(lib, acceptSelector, rejectSelector) {
-  const matches = [];
-  for (const [key, entry] of Object.entries(lib)) {
-    if (selectorsOverlap(entry.accept, acceptSelector) || selectorsOverlap(entry.reject, rejectSelector)) {
-      matches.push({ key, ...entry });
-    }
+async function askName(page) {
+  for (;;) {
+    const answer = await ui.nameAndPriority(page);
+    if (VALID_NAME.test(answer.name) && cmpKey(answer.name)) return answer;
+    await ui.message(page, NAME_HINT);
   }
-  return matches;
 }
 
 // ── Main ──────────────────────────────────────────────────────────────────────
 
+/** @returns {Promise<void>} endet ohne Speichern, wenn ein vorhandener Eintrag passt */
+async function learn() {
+  const library = existsSync(libraryPath) ? JSON.parse(readFileSync(libraryPath, 'utf-8')) : {};
+
+  console.log('\n─ Accept ─');
+  const accept = await learnButton('ACCEPT');
+  if (accept.shadowDom) console.log('  → Shadow DOM: Selektoren werden eingegeben');
+  console.log('\n─ Reject ─');
+  const { reject, acceptOnly, rejectSteps } = await learnReject(accept);
+
+  await withFreshPage(async (page) => {
+    await isVisible(page, accept.selector);
+
+    for (const match of await scanCMPs(page, library)) {
+      console.log(`\n  Passender Eintrag: ${match.name} (${match.key})`);
+      if (await ui.useExisting(page, match)) {
+        console.log(`\n✓ "${match.name}" wird verwendet, die Bibliothek bleibt unveraendert.`);
+        return;
+      }
+    }
+
+    const detect = await learnDetect(page, accept.selector);
+    const { name, priority } = cmpFlag ? { name: cmpFlag.trim() } : await askName(page);
+
+    const known = findCMPKey(library, name);
+    if (known && !await ui.confirm(page, `"${library[known].name}" existiert bereits in der Bibliothek. Ueberschreiben?`)) {
+      console.log('\nAbgebrochen, die Bibliothek bleibt unveraendert.');
+      return;
+    }
+    const key = known ?? cmpKey(name);
+    // Angaben ohne Bezug zu den Selektoren (Quelle, Notiz) ueberleben das Neulernen.
+    const previous = { ...library[key] };
+    delete previous.acceptOnly;
+    delete previous.rejectSteps;
+    library[key] = {
+      ...previous,
+      name,
+      accept: accept.selector,
+      reject,
+      ...(acceptOnly ? { acceptOnly } : {}),
+      ...(rejectSteps ? { rejectSteps } : {}),
+      detect,
+      shadowDom: accept.shadowDom,
+      priority: Math.max(1, Math.min(9, priority ?? previous.priority ?? 3)),
+      learnedAt: new Date().toISOString(),
+    };
+    writeFileSync(libraryPath, JSON.stringify(library, null, 2) + '\n', 'utf-8');
+
+    console.log(`\n✓ Gespeichert als "${key}":`);
+    console.log(`  accept: ${accept.selector}`);
+    console.log(`  reject: ${reject ?? (acceptOnly ? 'keine Ablehnung moeglich (acceptOnly)' : '– (manuell im Audit)')}`);
+    if (rejectSteps) console.log(`  rejectSteps: ${rejectSteps.join(' → ')}`);
+    console.log(`  detect: ${detect[0] ?? '– (weniger sicher: der Accept-Selektor allein entscheidet)'}`);
+  });
+}
+
 (async () => {
   console.log(`\n═══════════════════════════════════════`);
-  console.log(` CMP Learn Mode`);
-  if (cmpName) console.log(` CMP  : ${cmpName}`);
+  console.log(` CMP einlernen`);
+  if (cmpFlag) console.log(` CMP  : ${cmpFlag}`);
   console.log(` URL  : ${redactText(url)}`);
-  if (twoStepReject) console.log(` Mode : Two-Step Reject`);
-  console.log(` UI   : ${useTerminal ? 'Terminal' : 'Browser-Overlay'}`);
   console.log(`═══════════════════════════════════════`);
+  if (cmpFlag !== null && !(VALID_NAME.test(cmpFlag) && cmpKey(cmpFlag))) throw new Error(NAME_HINT);
 
-  const learnSelector = useTerminal ? learnSelectorTerminal : learnSelectorBrowserUI;
-  const learnTwoStep = useTerminal ? learnTwoStepRejectTerminal : learnTwoStepRejectBrowserUI;
-
-  let acceptSelector, rejectSelector, rejectSteps;
-  let acceptOnly = false; // Banner bietet keine Ablehnung
-  let shadowDomDetected = false;
-
-  // ── Phase 1: Accept lernen ──
-  const { browser: b1, page: p1 } = await launchFresh();
+  browser = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
   try {
-    const result = await learnSelector(b1, p1, 'ACCEPT');
-    acceptSelector = result.selector;
-    shadowDomDetected = result.shadowDom;
-    if (shadowDomDetected) console.log('  → Shadow DOM erkannt, wird fuer Reject uebernommen.');
+    await learn();
   } finally {
-    await b1.close();
-  }
-
-  // ── Phase 2: Reject lernen ──
-  if (shadowDomDetected) {
-    // Shadow DOM: interaktiv fragen ob One-Step oder Two-Step
-    console.log('\n─ Shadow DOM: Reject lernen ─');
-    const { browser: b2, page: p2 } = await launchFresh();
-    try {
-      await p2.goto(url, { waitUntil: 'domcontentloaded' });
-      await p2.waitForTimeout(1500);
-
-      let rejectChoice = twoStepReject ? 'two-step' : null; // CLI-Flag als Default
-      if (!rejectChoice) {
-        if (useTerminal) {
-          const answer = (await prompt('\n  Ist der Ablehnen-Button direkt sichtbar? (none = keine Ablehnung moeglich) [Y/n/none] ')).toLowerCase();
-          rejectChoice = answer === 'none' ? 'none' : answer === 'n' ? 'two-step' : 'direct';
-        } else {
-          rejectChoice = await showRejectChoice(p2);
-        }
-      }
-
-      if (rejectChoice === 'none') {
-        acceptOnly = true;
-      } else if (rejectChoice === 'two-step') {
-        // Two-Step: Step 1 (Settings/More)
-        let step1;
-        if (useTerminal) {
-          console.log('\n→ Bitte SETTINGS/MORE-Selektor (Step 1) eingeben.');
-          step1 = await manualSelectorInput(p2, 'SETTINGS/MORE (Step 1)');
-        } else {
-          await showShadowDomHint(p2, 'SETTINGS/MORE (Step 1)');
-          step1 = await showTextInput(p2, 'Settings/More-Selektor eingeben (Step 1)');
-        }
-
-        // Frischer Kontext → Step 1 klicken → zweiten Layer oeffnen
-        const ctx2 = await b2.newContext({ viewport: null });
-        const pg2 = await ctx2.newPage();
-        await pg2.goto(url, { waitUntil: 'domcontentloaded' });
-        await pg2.waitForTimeout(1500);
-        console.log(`  Klicke Step 1 (${step1}) um zweiten Layer zu oeffnen...`);
-        await pg2.locator(step1).first().click({ timeout: 10000 });
-        await pg2.waitForTimeout(2000);
-
-        // Step 2 (Reject)
-        let step2;
-        if (useTerminal) {
-          console.log('\n→ Bitte REJECT-Selektor (Step 2) eingeben.');
-          step2 = await manualSelectorInput(pg2, 'REJECT (Step 2)');
-        } else {
-          await showShadowDomHint(pg2, 'REJECT (Step 2)');
-          step2 = await showTextInput(pg2, 'Reject-Selektor eingeben (Step 2)');
-        }
-
-        await ctx2.close();
-        rejectSteps = [step1, step2];
-        rejectSelector = step2;
-        console.log(`\n✓ Two-Step Reject gelernt:`);
-        console.log(`  Step 1 (Settings/More): ${step1}`);
-        console.log(`  Step 2 (Reject):        ${step2}`);
-      } else {
-        // One-Step: direkt Reject-Selektor
-        if (useTerminal) {
-          console.log('\n→ Bitte REJECT-Selektor eingeben.');
-          rejectSelector = await manualSelectorInput(p2, 'REJECT');
-        } else {
-          await showShadowDomHint(p2, 'REJECT');
-          rejectSelector = await showTextInput(p2, 'REJECT-Selektor eingeben');
-        }
-      }
-    } finally {
-      await b2.close();
-    }
-  } else if (twoStepReject) {
-    // CLI-Flag Two-Step ohne Shadow DOM
-    console.log('\n─ Restarting browser fresh for two-step reject ─');
-    const { browser: b2 } = await launchFresh();
-    try {
-      rejectSteps = await learnTwoStep(b2, url);
-      rejectSelector = rejectSteps[1];
-    } finally {
-      await b2.close();
-    }
-  } else {
-    // Normal: Klick-Erfassung
-    console.log('\n─ Restarting browser fresh for reject button ─');
-    const { browser: b2, page: p2 } = await launchFresh();
-    try {
-      const result = await learnSelector(b2, p2, 'REJECT', { allowNone: true });
-      if (result.none) acceptOnly = true;
-      else rejectSelector = result.selector;
-    } finally {
-      await b2.close();
-    }
-  }
-
-  if (acceptOnly) {
-    console.log('  → Keine Ablehnung moeglich, wird als acceptOnly gespeichert.');
-  } else if (rejectSelector === acceptSelector && !rejectSteps) {
-    // Als Reject gespeichert wuerde der Selektor im Audit zustimmen statt abzulehnen.
-    console.log('  ⚠ Reject-Selektor entspricht dem Accept-Selektor und wird nicht gespeichert (Audit fragt Reject dann manuell ab).');
-    rejectSelector = null;
-  }
-
-  // ── Phase 3: Library-Matching ──
-  const lib = loadLibrary();
-  const matches = findLibraryMatches(lib, acceptSelector, rejectSelector);
-
-  if (matches.length > 0) {
-    console.log(`\n🔍 ${matches.length} Library-Match(es) gefunden:`);
-    for (const m of matches) {
-      console.log(`  - ${m.name} (${m.key}): accept=${m.accept}, reject=${m.reject || '–'}`);
-    }
-
-    for (const match of matches) {
-      let useExisting;
-      if (useTerminal) {
-        console.log(`\n  Match: ${match.name} (${match.key})`);
-        console.log(`    Accept: ${match.accept}`);
-        console.log(`    Reject: ${match.reject || '–'}`);
-        const answer = await prompt('  Diesen Eintrag verwenden? [y/N] ');
-        useExisting = answer.toLowerCase() === 'y';
-      } else {
-        const { browser: bMatch, page: pMatch } = await launchFresh();
-        try {
-          await pMatch.goto(url, { waitUntil: 'domcontentloaded' });
-          await pMatch.waitForTimeout(1000);
-          ({ useExisting } = await showCMPMatch(pMatch, match));
-        } finally {
-          await bMatch.close();
-        }
-      }
-
-      if (useExisting) {
-        console.log(`\n✓ Verwende bestehenden Eintrag "${match.name}" (${match.key}).`);
-        console.log('  Keine Aenderungen an der Library.');
-        process.exit(0);
-      }
-    }
-    console.log('\n→ Kein Match gewaehlt, neues CMP wird angelegt...');
-  }
-
-  // ── Phase 4: Detect-Selektoren lernen ──
-  let detectSelectors = [];
-  console.log('\n─ Detect-Selektoren ermitteln ─');
-
-  const { browser: bDetect, page: pDetect } = await launchFresh();
-  try {
-    await pDetect.goto(url, { waitUntil: 'domcontentloaded' });
-    await pDetect.waitForTimeout(1500);
-
-    // Playwright locator kann Shadow DOM – von dort Parent-IDs sammeln
-    const candidates = await pDetect.locator(acceptSelector).first().evaluate((el) => {
-      let current = el?.parentElement;
-      const found = [];
-      while (current) {
-        if (current.id) found.push('#' + current.id);
-        // Shadow Root Grenze: Host-Element ID holen und stoppen
-        if (current.parentNode instanceof ShadowRoot) {
-          const host = current.parentNode.host;
-          if (host?.id) found.push('#' + host.id);
-          break;
-        }
-        if (current === document.body) break;
-        current = current.parentElement;
-      }
-      return found;
-    }).catch(() => []);
-
-    if (useTerminal) {
-      if (candidates.length > 0) {
-        console.log(`  Vorschlag: ${candidates[0]}`);
-        if (candidates.length > 1) console.log(`  Weitere Kandidaten: ${candidates.slice(1).join(', ')}`);
-      } else {
-        console.log('  Kein automatischer Vorschlag gefunden.');
-      }
-      const input = await prompt(`  Detect-Selektor(en) (komma-getrennt, leer=skip)${candidates.length > 0 ? ` [${candidates[0]}]` : ''}: `);
-      if (input) {
-        detectSelectors = input.split(',').map(s => s.trim()).filter(Boolean);
-      } else if (candidates.length > 0) {
-        detectSelectors = [candidates[0]];
-      }
-    } else {
-      if (candidates.length > 0) {
-        const suggestion = candidates[0];
-        const info = candidates.length > 1
-          ? `Detect-Vorschlag: ${suggestion}\nWeitere: ${candidates.slice(1).join(', ')}\n\nVerwenden?`
-          : `Detect-Selektor "${suggestion}" gefunden. Verwenden?`;
-        const useSuggestion = await showConfirm(pDetect, info);
-        if (useSuggestion) {
-          detectSelectors = [suggestion];
-        } else {
-          const enterCustom = await showConfirm(pDetect, 'Eigenen Detect-Selektor eingeben?');
-          if (enterCustom) {
-            const sel = await showTextInput(pDetect, 'Detect-Selektor eingeben', suggestion);
-            detectSelectors = sel.split(',').map(s => s.trim()).filter(Boolean);
-          }
-        }
-      } else {
-        const enterManual = await showConfirm(pDetect, 'Kein Detect-Vorschlag gefunden. Manuell eingeben?');
-        if (enterManual) {
-          const sel = await showTextInput(pDetect, 'Detect-Selektor eingeben');
-          detectSelectors = sel.split(',').map(s => s.trim()).filter(Boolean);
-        }
-      }
-    }
-  } finally {
-    await bDetect.close();
-  }
-
-  if (detectSelectors.length > 0) {
-    console.log(`  ✓ Detect-Selektoren: ${detectSelectors.join(', ')}`);
-  } else {
-    console.log('  → Kein Detect-Selektor gesetzt (CMP braucht --cmp).');
-  }
-
-  // ── Phase 5: CMP-Name und Priority abfragen ──
-  let priority = 3;
-  if (!cmpName) {
-    if (useTerminal) {
-      cmpName = await prompt('\nCMP-Name eingeben: ');
-      const prioInput = await prompt('Priority (1=sehr haeufig, 3=normal, 9=sehr selten) [3]: ');
-      priority = parseInt(prioInput, 10) || 3;
-    } else {
-      const { browser: bName, page: pName } = await launchFresh();
-      try {
-        await pName.goto(url, { waitUntil: 'domcontentloaded' });
-        await pName.waitForTimeout(1000);
-        const result = await showCMPNameInput(pName);
-        cmpName = result.name;
-        priority = result.priority;
-      } finally {
-        await bName.close();
-      }
-    }
-  }
-
-  if (!cmpName) {
-    console.error('Kein CMP-Name angegeben. Abbruch.');
-    process.exit(1);
-  }
-  priority = Math.max(1, Math.min(9, priority));
-
-  // ── Phase 6: Speichern ──
-  const key = cmpName.toLowerCase().replace(/\s+/g, '-');
-
-  if (lib[key]) {
-    let overwrite;
-    if (useTerminal) {
-      const answer = await prompt(`\n⚠ "${cmpName}" existiert bereits in der Library. Ueberschreiben? [y/N] `);
-      overwrite = answer.toLowerCase() === 'y';
-    } else {
-      const { browser: bConfirm, page: pConfirm } = await launchFresh();
-      try {
-        await pConfirm.goto(url, { waitUntil: 'domcontentloaded' });
-        await pConfirm.waitForTimeout(1000);
-        overwrite = await showConfirm(pConfirm, `"${cmpName}" existiert bereits in der Library. Ueberschreiben?`);
-      } finally {
-        await bConfirm.close();
-      }
-    }
-
-    if (!overwrite) {
-      console.log('Aborted. Library unchanged.');
-      process.exit(0);
-    }
-  }
-
-  lib[key] = {
-    name: cmpName,
-    accept: acceptSelector,
-    reject: rejectSelector || null,
-    ...(acceptOnly ? { acceptOnly: true } : {}),
-    ...(rejectSteps ? { rejectSteps } : {}),
-    ...(detectSelectors.length > 0 ? { detect: detectSelectors } : {}),
-    shadowDom: acceptSelector.startsWith('[data-') || !acceptSelector.startsWith('#'),
-    priority,
-    learnedAt: new Date().toISOString(),
-  };
-
-  saveLibrary(lib);
-
-  console.log(`\n✓ Saved to cmp-library.json:`);
-  console.log(`  ${key}.accept = ${acceptSelector}`);
-  console.log(`  ${key}.reject = ${rejectSelector || (acceptOnly ? 'keine Ablehnung moeglich (acceptOnly)' : '– (manuell im Audit)')}`);
-  if (rejectSteps) {
-    console.log(`  ${key}.rejectSteps = ${JSON.stringify(rejectSteps)}`);
-  }
-  if (detectSelectors.length > 0) {
-    console.log(`  ${key}.detect = ${JSON.stringify(detectSelectors)}`);
+    await browser.close();
   }
 })().catch((err) => {
   console.error(`\nFEHLER: Lernen abgebrochen: ${errorText(err)}`);

@@ -1269,7 +1269,7 @@
     "accept": "a.cc-btn.cc-allow-all",
     "reject": "a.cc-btn.cc-deny",
     "detect": [
-      "div#cookieconsent:body"
+      "div#cookieconsent\\:body"
     ],
     "shadowDom": false,
     "priority": 4,
