@@ -1,6 +1,7 @@
 {
   "name": "tagging-audit",
   "version": "0.1.0",
+  "license": "MIT",
   "type": "module",
   "description": "Tag audit toolkit for consent and ecommerce tracking verification",
   "scripts": {
