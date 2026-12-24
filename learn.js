@@ -21,16 +21,12 @@ import { fileURLToPath } from 'url';
 import readline from 'readline';
 import {
   showMessage, showClickPrompt, showSelectorResult,
-  showTextInput, showConfirm, showCMPMatch, showCMPNameInput, showRejectChoice,
+  showTextInput, showConfirm, showCMPMatch, showCMPNameInput, showRejectChoice, showShadowDomHint, waitForClick,
 } from './browser-ui.js';
+import { errorText } from './lib/overlay.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const LIBRARY_PATH = resolve(__dirname, 'cmp-library.json');
-
-const STABLE_DATA_ATTRS = [
-  'data-testid', 'data-id', 'data-action', 'data-key', 'data-name',
-  'data-cy', 'data-qa', 'data-element', 'data-role', 'data-type',
-];
 
 const INTERACTIVE_TAGS = ['BUTTON', 'A', 'INPUT', 'SELECT'];
 
@@ -70,46 +66,6 @@ function isPlausibleResult(result) {
   if (INTERACTIVE_TAGS.includes(result.tag.toUpperCase())) return true;
   if (result.stableDataAttr) return true;
   return false;
-}
-
-/**
- * Injects a one-time click listener into the page's main document.
- * Resolves with element info or null if Shadow DOM is suspected.
- */
-async function waitForClick(page) {
-  return page.evaluate((stableAttrs) => {
-    return new Promise((resolve) => {
-      document.addEventListener('click', (e) => {
-        const t = e.target;
-        const INTERACTIVE = ['BUTTON', 'A', 'INPUT', 'SELECT'];
-        const el = INTERACTIVE.includes(t.tagName) || t.getAttribute('role') === 'button'
-          ? t
-          : t.closest('button, a, [role="button"], input[type="button"], input[type="submit"]') || t;
-
-        const id = el.id ? `#${el.id}` : null;
-        const stableDataAttr = Array.from(el.attributes)
-          .filter(a => stableAttrs.includes(a.name))
-          .map(a => `[${a.name}="${a.value}"]`)[0] || null;
-        const allDataAttrs = Array.from(el.attributes)
-          .filter(a => a.name.startsWith('data-'))
-          .map(a => `[${a.name}="${a.value}"]`);
-        const classes = el.className && typeof el.className === 'string'
-          ? '.' + el.className.trim().split(/\s+/).join('.')
-          : null;
-        const tag = el.tagName.toLowerCase();
-
-        resolve({
-          selector: id || stableDataAttr || classes || tag,
-          id: el.id || null,
-          stableDataAttr,
-          allDataAttrs,
-          classes: el.className || null,
-          tag,
-          text: el.innerText?.trim().slice(0, 80) || null,
-        });
-      }, { once: true, capture: true });
-    });
-  }, STABLE_DATA_ATTRS);
 }
 
 async function verifySelector(page, selector) {
@@ -285,91 +241,6 @@ async function learnTwoStepRejectTerminal(browser, url) {
   return [step1Selector, step2Selector];
 }
 
-/**
- * Floating hint card (no overlay) for Shadow DOM CMPs.
- * Page stays fully interactive so the user can open DevTools and find the selector.
- * Resolves when user clicks "Bereit".
- */
-async function showShadowDomHint(page, label) {
-  const cbName = '__audit_shadowhint_' + Date.now();
-
-  let resolvePromise;
-  const ready = new Promise((resolve) => { resolvePromise = resolve; });
-
-  try { await page.exposeFunction(cbName, () => resolvePromise()); } catch { /* */ }
-
-  await page.evaluate(({ cbName, label }) => {
-    const old = document.getElementById('__audit-shadowhint');
-    if (old) old.remove();
-
-    const card = document.createElement('div');
-    card.id = '__audit-shadowhint';
-    card.style.cssText = [
-      'position:fixed !important', 'bottom:24px !important', 'left:50% !important',
-      'transform:translateX(-50%) !important', 'z-index:2147483647 !important',
-      'background:#fff !important', 'border-radius:12px !important',
-      'padding:20px 28px !important', 'max-width:500px !important', 'width:90% !important',
-      'box-shadow:0 8px 32px rgba(0,0,0,0.25),0 0 0 1px rgba(0,0,0,0.08) !important',
-      'font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif !important',
-      'font-size:14px !important', 'color:#333 !important',
-      'text-align:center !important', 'box-sizing:border-box !important',
-      'cursor:grab !important', 'user-select:none !important',
-    ].join(';');
-    card.innerHTML =
-      '<div style="font-size:15px !important;font-weight:700 !important;color:#b45309 !important;margin:0 0 8px 0 !important;">' +
-        '\u26A0\uFE0F Shadow DOM erkannt</div>' +
-      '<div style="font-size:14px !important;color:#444 !important;margin:0 0 14px 0 !important;">' +
-        'Klick auf <strong>' + label + '</strong> konnte nicht erfasst werden.<br>' +
-        'Bitte oeffne DevTools (F12), inspiziere den Button und kopiere den Selektor.<br>' +
-        'Klicke <strong>Bereit</strong> wenn du den Selektor hast.</div>' +
-      '<button id="__audit-shadowhint-btn" style="' +
-        'background:#2563eb !important;color:#fff !important;border:none !important;' +
-        'border-radius:8px !important;padding:10px 28px !important;font-size:14px !important;' +
-        'font-weight:600 !important;cursor:pointer !important;font-family:inherit !important;' +
-      '">Bereit</button>';
-    document.body.appendChild(card);
-
-    // Bereit-Button
-    document.getElementById('__audit-shadowhint-btn').addEventListener('click', () => {
-      window[cbName]();
-    });
-
-    // Drag handling (mousedown auf Button wird ignoriert → Button-Klick funktioniert immer)
-    let dragging = false, startX, startY, origX, origY;
-    card.addEventListener('mousedown', (e) => {
-      if (e.target.id === '__audit-shadowhint-btn') return;
-      dragging = true;
-      card.style.setProperty('cursor', 'grabbing', 'important');
-      const rect = card.getBoundingClientRect();
-      startX = e.clientX; startY = e.clientY;
-      origX = rect.left; origY = rect.top;
-      card.style.setProperty('bottom', 'auto', 'important');
-      card.style.setProperty('left', origX + 'px', 'important');
-      card.style.setProperty('top', origY + 'px', 'important');
-      card.style.setProperty('transform', 'none', 'important');
-      e.preventDefault();
-    });
-    document.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
-      const dx = e.clientX - startX, dy = e.clientY - startY;
-      card.style.setProperty('left', (origX + dx) + 'px', 'important');
-      card.style.setProperty('top', (origY + dy) + 'px', 'important');
-    });
-    document.addEventListener('mouseup', () => {
-      if (!dragging) return;
-      dragging = false;
-      card.style.setProperty('cursor', 'grab', 'important');
-    });
-  }, { cbName, label });
-
-  await ready;
-
-  await page.evaluate(() => {
-    const el = document.getElementById('__audit-shadowhint');
-    if (el) el.remove();
-  });
-}
-
 // ── Core flow: Browser-UI mode ────────────────────────────────────────────────
 
 async function learnSelectorBrowserUI(browser, page, label, { allowNone = false } = {}) {
@@ -417,7 +288,7 @@ async function learnTwoStepRejectBrowserUI(browser, url) {
   let step1Selector;
 
   // Step 1: Settings/More button
-  await showMessage(page, 'Two-Step Reject: Bitte klicke den Settings/More-Button (1. Schritt).', { type: 'info', title: 'Two-Step Reject' });
+  await showMessage(page, 'Two-Step Reject: Bitte klicke den Settings/More-Button (1. Schritt).', { title: 'Two-Step Reject' });
 
   const result1 = await showClickPrompt(page, 'SETTINGS/MORE (Step 1)');
 
@@ -461,7 +332,7 @@ async function learnTwoStepRejectBrowserUI(browser, url) {
   let step2Selector;
 
   // Step 2: Reject button
-  await showMessage(pg2, 'Zweiter Layer geoeffnet. Bitte klicke den Reject-Button (2. Schritt).', { type: 'info', title: 'Two-Step Reject' });
+  await showMessage(pg2, 'Zweiter Layer geoeffnet. Bitte klicke den Reject-Button (2. Schritt).', { title: 'Two-Step Reject' });
 
   const result2 = await showClickPrompt(pg2, 'REJECT (Step 2)');
 
@@ -833,4 +704,7 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
   if (detectSelectors.length > 0) {
     console.log(`  ${key}.detect = ${JSON.stringify(detectSelectors)}`);
   }
-})();
+})().catch((err) => {
+  console.error(`\nFEHLER: Lernen abgebrochen: ${errorText(err)}`);
+  process.exit(1);
+});

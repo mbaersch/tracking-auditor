@@ -25,6 +25,8 @@ import { getHostname, matchRequest, deduplicateMatches, analyzeRequests } from '
 import { createCollector } from './lib/collector.js';
 import { consentTransition } from './lib/consent-mode.js';
 import { buildHAR } from './lib/har.js';
+import { errorText } from './lib/overlay.js';
+import { showConsentCard, showStatusBar } from './browser-ui.js';
 import { openPage } from './lib/page-load.js';
 import { newServiceMap, collectServiceRecords, formatServiceTable } from './lib/service-records.js';
 
@@ -67,140 +69,6 @@ function timestamp() {
 
 const effectiveLabelA = labelA || getHostname(urlA) || 'Seite A';
 const effectiveLabelB = labelB || getHostname(urlB) || 'Seite B';
-
-// ── Browser-UI: Consent Card ──────────────────────────────────────────────────
-
-async function injectConsentCard(page, label) {
-  const callbackName = '__compareConsentGiven_' + label.replace(/\W/g, '_');
-
-  let resolveConsent;
-  const consentPromise = new Promise((resolve) => { resolveConsent = resolve; });
-
-  await page.exposeFunction(callbackName, () => {
-    resolveConsent(Date.now());
-  });
-
-  await page.evaluate(({ label, cbName }) => {
-    const style = document.createElement('style');
-    style.id = '__compare-card-style';
-    style.textContent = `
-      #__compare-card {
-        position: fixed !important; bottom: 24px !important; right: 24px !important;
-        z-index: 2147483647 !important;
-        background: #fff !important; border-radius: 12px !important;
-        padding: 20px 24px !important; max-width: 360px !important; width: auto !important;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.25), 0 0 0 1px rgba(0,0,0,0.08) !important;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-        font-size: 14px !important; color: #333 !important;
-        box-sizing: border-box !important; margin: 0 !important;
-        line-height: 1.5 !important; cursor: grab !important; user-select: none !important;
-      }
-      #__compare-card.--dragging { cursor: grabbing !important; }
-      #__compare-card-title {
-        font-size: 15px !important; font-weight: 700 !important; color: #111 !important;
-        margin: 0 0 8px 0 !important; display: block !important;
-      }
-      #__compare-card-msg {
-        font-size: 13px !important; color: #555 !important;
-        margin: 0 0 14px 0 !important; display: block !important;
-      }
-      #__compare-card-btn {
-        background: #2563eb !important; color: #fff !important; border: none !important;
-        border-radius: 8px !important; padding: 10px 20px !important;
-        font-size: 14px !important; font-weight: 600 !important; cursor: pointer !important;
-        display: block !important; width: 100% !important; text-align: center !important;
-      }
-      #__compare-card-btn:hover:not(:disabled) { background: #1d4ed8 !important; }
-      #__compare-card-btn:disabled { background: #9ca3af !important; cursor: default !important; pointer-events: none !important; }
-      #__compare-card-btn.--ready { background: #2563eb !important; cursor: pointer !important; pointer-events: auto !important; }
-      #__compare-card-btn.--done { background: #22c55e !important; cursor: default !important; pointer-events: none !important; }
-    `;
-    document.head.appendChild(style);
-
-    const card = document.createElement('div');
-    card.id = '__compare-card';
-    card.innerHTML =
-      '<div id="__compare-card-title"></div>' +
-      '<div id="__compare-card-msg">Seite l\u00e4dt...</div>' +
-      '<button id="__compare-card-btn" disabled>Seite l\u00e4dt...</button>';
-    card.querySelector('#__compare-card-title').textContent = label;
-    document.body.appendChild(card);
-
-    document.getElementById('__compare-card-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      const btn = document.getElementById('__compare-card-btn');
-      if (!btn.classList.contains('--ready')) return;
-      btn.disabled = true;
-      btn.classList.remove('--ready');
-      btn.classList.add('--done');
-      btn.textContent = 'Warte auf andere Seite...';
-      window[cbName]();
-    });
-
-    // Drag handling (pattern from browser-ui.js)
-    let dragging = false, startX, startY, origX, origY;
-    card.addEventListener('mousedown', (e) => {
-      if (e.target.id === '__compare-card-btn') return;
-      dragging = true;
-      card.classList.add('--dragging');
-      const rect = card.getBoundingClientRect();
-      startX = e.clientX; startY = e.clientY;
-      origX = rect.left; origY = rect.top;
-      card.style.setProperty('bottom', 'auto', 'important');
-      card.style.setProperty('right', 'auto', 'important');
-      card.style.setProperty('left', origX + 'px', 'important');
-      card.style.setProperty('top', origY + 'px', 'important');
-      e.preventDefault();
-    });
-    document.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
-      card.style.setProperty('left', (origX + e.clientX - startX) + 'px', 'important');
-      card.style.setProperty('top', (origY + e.clientY - startY) + 'px', 'important');
-    });
-    document.addEventListener('mouseup', () => {
-      if (!dragging) return;
-      dragging = false;
-      card.classList.remove('--dragging');
-    });
-  }, { label, cbName: callbackName });
-
-  return consentPromise;
-}
-
-async function updateConsentCard(page, message, color) {
-  await page.evaluate(({ message, color }) => {
-    const btn = document.getElementById('__compare-card-btn');
-    if (btn) {
-      btn.textContent = message;
-      btn.disabled = true;
-      if (color) btn.style.setProperty('background', color, 'important');
-    }
-  }, { message, color }).catch(() => {});
-}
-
-async function removeConsentCard(page) {
-  await page.evaluate(() => {
-    const card = document.getElementById('__compare-card');
-    const style = document.getElementById('__compare-card-style');
-    if (card) card.remove();
-    if (style) style.remove();
-  }).catch(() => {});
-}
-
-async function updateConsentCardReady(page) {
-  await page.evaluate(() => {
-    const btn = document.getElementById('__compare-card-btn');
-    const msg = document.getElementById('__compare-card-msg');
-    if (btn) {
-      btn.disabled = false;
-      btn.classList.add('--ready');
-      btn.textContent = 'Consent gegeben';
-    }
-    if (msg) {
-      msg.textContent = 'Bitte Consent erteilen, dann best\u00e4tigen:';
-    }
-  }).catch(() => {});
-}
 
 // ── Analysis ──────────────────────────────────────────────────────────────────
 
@@ -501,26 +369,20 @@ async function measureSide(browser, url, label, postWait) {
     if (load.status >= 400) console.warn(`  WARNUNG: ${label} antwortet mit HTTP ${load.status}`);
     const since = Date.now();
 
-    // Consent-Card injizieren (Button startet deaktiviert)
-    const consentPromise = injectConsentCard(page, label);
-
-    // Warten bis Seite vollstaendig geladen + 3s Offset, dann Button freischalten
+    // Bestaetigung erst freischalten, wenn die Seite geladen ist und die Pre-Consent-Requests durch sind
     console.log(`  Warte auf load-Event fuer ${label}...`);
-    await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {
-      console.log(`  (load-Timeout fuer ${label}, schalte trotzdem frei)`);
-    });
-    await new Promise(r => setTimeout(r, 3000));
-    await updateConsentCardReady(page);
-    console.log(`  Warte auf Consent fuer ${label}...\n`);
-    await consentPromise;
+    const settled = page.waitForLoadState('load', { timeout: 15000 })
+      .catch(() => { console.log(`  (load-Timeout fuer ${label}, schalte trotzdem frei)`); })
+      .then(() => new Promise(r => setTimeout(r, 3000)))
+      .then(() => { console.log(`  Warte auf Consent fuer ${label}...\n`); });
+    await showConsentCard(page, 'ACCEPT', { title: label, enableAfter: settled });
 
     const clicked = collector.startPhaseAtClick('post-consent', { since });
     console.log(`  + ${label}: Consent bestaetigt${clicked ? '' : ' (kein Klick auf der Seite erkannt, Grenze ist die Bestaetigung)'}`);
-    await updateConsentCard(page, 'Sammle Daten...', '#f59e0b');
+    await showStatusBar(page, label, 'Sammle Post-Consent-Daten...');
 
     console.log(`  Sammle Post-Consent-Daten (${postWait / 1000}s)...`);
     await new Promise(r => setTimeout(r, postWait));
-    await removeConsentCard(page);
 
     console.log(`  ${label} abgeschlossen.\n`);
     return { collector, httpStatus: load.status };
@@ -592,7 +454,7 @@ async function main() {
 // (z.B. Klassifikation gegen einen HAR-Replay) importierbar, ohne den Browser zu starten.
 if (isMainModule) {
   main().catch(err => {
-    console.error('\n  FEHLER:', err.message);
+    console.error('\n  FEHLER:', errorText(err));
     process.exit(1);
   });
 }

@@ -7,9 +7,13 @@ import { startServer } from '../../test-pages/server.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
-export function starte(skript, args) {
+/** @param {object[]} schritte - Bedienung des sichtbaren Browsers, siehe bediener.js */
+export function starte(skript, args, schritte = []) {
   return new Promise((ok, fail) => {
-    const p = spawn(process.execPath, [ROOT + skript, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(process.execPath, ['--import', new URL('./bediener.js', import.meta.url).href, ROOT + skript, ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, BEDIENUNG: JSON.stringify(schritte) },
+    });
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
     p.stderr.on('data', (d) => { out += d; });
@@ -19,11 +23,11 @@ export function starte(skript, args) {
 }
 
 /** Je Test ein eigenes Projekt: Report-Dateinamen sind nur minutengenau. */
-export async function auditSeite(seite, projekt, args = []) {
+export async function auditSeite(seite, projekt, args = [], schritte = []) {
   const server = await startServer();
   try {
     const url = `http://127.0.0.1:${server.address().port}/${seite}`;
-    const { code, out } = await starte('audit.js', ['--url', url, '--project', `ci-browser/${projekt}`, ...args]);
+    const { code, out } = await starte('audit.js', ['--url', url, '--project', `ci-browser/${projekt}`, ...args], schritte);
     const datei = out.match(/Report: (.+\.md)/)?.[1].trim();
     const har = out.match(/HAR: +(.+\.har)/)?.[1].trim();
     return {

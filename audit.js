@@ -30,8 +30,7 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
   showStatusBar, updateStatusBar, enableCMPSelect, showCMPOverride,
-  showEcomStepPrompt, showEcomClickWait,
-  showConsentCard, removeConsentCard,
+  moveStatusBar, clickPage, showEcomStepPrompt, showEcomClickWait, showConsentCard,
 } from './browser-ui.js';
 import {
   getHostname, getSiteDomain, truncate, matchRequest, analyzeRequests, mergeSST,
@@ -41,6 +40,7 @@ import { createCollector } from './lib/collector.js';
 import { consentTransition, fullyGranted, withGcs } from './lib/consent-mode.js';
 import { buildHAR } from './lib/har.js';
 import { openPage } from './lib/page-load.js';
+import { errorText } from './lib/overlay.js';
 import { blockedByCSP, blockedTrackers } from './lib/csp.js';
 import { parseOpenAiRequest, isOpenAiSdkHost } from './pii-lib/openai.js';
 import {
@@ -798,9 +798,11 @@ async function setupCSPViolationCollector(page) {
     violations.push(violation);
   });
   await page.addInitScript(() => {
+    const report = window.__reportCSPViolation;
+    delete window.__reportCSPViolation;
     document.addEventListener('securitypolicyviolation', (e) => {
       try {
-        window.__reportCSPViolation({
+        report({
           blockedURI: e.blockedURI || '',
           effectiveDirective: e.effectiveDirective || '',
           disposition: e.disposition,
@@ -1671,12 +1673,17 @@ function generateReport(data) {
 
   // ── Hinweise ──
   md += '## Hinweise\n\n';
-  if (data.serviceWorkers && data.serviceWorkers.length > 0) {
+  const scripts = data.serviceWorkerScripts || [];
+  if (data.serviceWorkers.length > 0) {
     md += `- Service Worker gefunden: ${data.serviceWorkers.join(', ')}\n`;
     if (data.disabledSW) {
       md += '- Service Worker wurden deregistriert (--disable-sw)\n';
     }
-  } else {
+  }
+  if (scripts.length > 0) {
+    md += `- Service Worker geladen: ${scripts.map(s => `\`${s}\``).join(', ')}. Was er selbst sendet, kann im Mitschnitt fehlen\n`;
+  }
+  if (!data.serviceWorkers.length && !scripts.length) {
     md += '- Keine Service Worker erkannt\n';
   }
   md += '\n';
@@ -1964,8 +1971,7 @@ if (isMainModule) (async () => {
 
   // After CMP detection (auto or --cmp flag): show override button
   if (cmp) {
-    const { overridePromise } = await showCMPOverride(page1, cmp.name);
-    overridePromise.then(() => {
+    await showCMPOverride(page1, cmp.name, () => {
       manualOverride = true;
       console.log('  Manueller Modus aktiviert (Override)');
     });
@@ -1977,6 +1983,7 @@ if (isMainModule) (async () => {
     cmpName: cmp ? cmp.name : '(manuell)',
     loadProblem: loadProblem(load1),
     serviceWorkers: [],
+    serviceWorkerScripts: [],
     disabledSW: disableSW,
     preConsent: {},
     postAccept: {},
@@ -2045,7 +2052,7 @@ if (isMainModule) (async () => {
     try {
       await page1.locator(cmp.accept).first().waitFor({ state: 'visible', timeout: 5000 });
       acceptTried = Date.now();
-      await page1.locator(cmp.accept).first().click({ timeout: 10000 });
+      await clickPage(page1, cmp.accept, { timeout: 10000 });
       acceptClicked = true;
       console.log('  Accept-Button geklickt');
       await updateStatusBar(page1, 'Phase 2', 'Post-Accept – Accept geklickt, sammle Daten...', '');
@@ -2056,7 +2063,7 @@ if (isMainModule) (async () => {
       await page1.waitForTimeout(2000);
       try {
         acceptTried = Date.now();
-        await page1.locator(cmp.accept).first().click({ timeout: 5000 });
+        await clickPage(page1, cmp.accept, { timeout: 5000 });
         acceptClicked = true;
         console.log('  Accept-Button nach Scroll geklickt');
       } catch { /* still failed */ }
@@ -2068,7 +2075,6 @@ if (isMainModule) (async () => {
     await updateStatusBar(page1, 'Phase 2', 'Warte auf manuellen Accept...', '');
     await showConsentCard(page1, 'ACCEPT');
     acceptTried = Date.now();
-    await removeConsentCard(page1);
     acceptClicked = true;
     console.log('  Accept manuell bestaetigt');
   }
@@ -2156,16 +2162,9 @@ if (isMainModule) (async () => {
         { name: 'Checkout', type: 'navigate' },
       ];
 
-      // Re-inject status bar after user navigation (DOM is destroyed on page load)
-      let currentStepLabel = '';
-      const onLoadStatusBar = async () => {
-        try { await showStatusBar(page1, 'Phase 3', currentStepLabel); } catch { /* page may close */ }
-      };
-      page1.on('load', onLoadStatusBar);
-
       for (let i = 0; i < interactiveSteps.length; i++) {
         const step = interactiveSteps[i];
-        currentStepLabel = `E-Commerce: ${step.name} (interaktiv)`;
+        const currentStepLabel = `E-Commerce: ${step.name} (interaktiv)`;
         await updateStatusBar(page1, 'Phase 3', currentStepLabel, `Schritt ${i + 1}/${interactiveSteps.length}`);
 
         if (step.type === 'click') {
@@ -2175,16 +2174,15 @@ if (isMainModule) (async () => {
           const { action: prepAction, page: prepPage } = await showEcomStepPrompt(page1, step.name, i + 1, interactiveSteps.length, {
             nextLabel: 'Bereit',
             instruction: 'Bereite alles vor (Menge, Variante, Optionen...). Klicke "Bereit" wenn du gleich den Button klicken wirst.',
-          }, context1);
+          });
           if (prepAction === 'done') {
             console.log(`  Audit abgeschlossen nach Schritt ${i} von ${interactiveSteps.length}`);
             break;
           }
           if (prepPage !== page1) {
             console.log(`  Neuer Tab erkannt, Tracking wechselt zu: ${prepPage.url()}`);
-            page1.off('load', onLoadStatusBar);
+            await moveStatusBar(page1, prepPage);
             page1 = prepPage;
-            page1.on('load', onLoadStatusBar);
           }
 
           // Phase und dataLayer-Capture beginnen VOR dem Klick
@@ -2201,18 +2199,20 @@ if (isMainModule) (async () => {
             });
           } catch { /* */ }
           await page1.evaluate((cbName) => {
+            const report = window[cbName];
+            delete window[cbName];
             if (!window.dataLayer) return;
             const origPush = window.dataLayer.push.bind(window.dataLayer);
             window.dataLayer.push = function(...args) {
               for (const a of args) {
-                try { window[cbName](JSON.stringify(a)); } catch {}
+                try { report(JSON.stringify(a)); } catch { /* nicht serialisierbar */ }
               }
               return origPush(...args);
             };
           }, dlCapCbName);
 
           // Phase B: Nächster Klick auf der Seite = ATC (automatische Erkennung)
-          const clickResult = await showEcomClickWait(page1);
+          const clickResult = await showEcomClickWait(page1, collector1.nextClick());
           if (clickResult === 'done') {
             console.log(`  Audit abgeschlossen nach Schritt ${i} von ${interactiveSteps.length}`);
             break;
@@ -2265,16 +2265,15 @@ if (isMainModule) (async () => {
         } else {
           // ── Navigate-Steps: User navigiert, dann bestätigt ──
           collector1.setPhase(ecomPhase(step));
-          const { action, page: navPage } = await showEcomStepPrompt(page1, step.name, i + 1, interactiveSteps.length, {}, context1);
+          const { action, page: navPage } = await showEcomStepPrompt(page1, step.name, i + 1, interactiveSteps.length);
           if (action === 'done') {
             console.log(`  Audit abgeschlossen nach Schritt ${i} von ${interactiveSteps.length}`);
             break;
           }
           if (navPage !== page1) {
             console.log(`  Neuer Tab erkannt, Tracking wechselt zu: ${navPage.url()}`);
-            page1.off('load', onLoadStatusBar);
+            await moveStatusBar(page1, navPage);
             page1 = navPage;
-            page1.on('load', onLoadStatusBar);
           }
 
           console.log(`  Schritt: ${step.name} (interaktiv)...`);
@@ -2296,7 +2295,6 @@ if (isMainModule) (async () => {
         }
       }
 
-      page1.off('load', onLoadStatusBar);
     } else {
       // ── Automatischer Modus (--category etc.) ──
       const ecomSteps = [
@@ -2326,7 +2324,7 @@ if (isMainModule) (async () => {
           if (problem) console.error(`    FEHLER: Seite nicht geladen: ${problem}`);
         } else if (step.type === 'click') {
           try {
-            await page1.locator(step.value).first().click({ timeout: 10000 });
+            await clickPage(page1, step.value, { timeout: 10000 });
           } catch (err) {
             problem = `Klick auf ${step.value} fehlgeschlagen`;
             console.error(`    FEHLER: ${problem}: ${err.message}`);
@@ -2356,6 +2354,10 @@ if (isMainModule) (async () => {
       console.log(`\n  Produktdaten-Analyse: Format=${reportData.ecommerceAnalysis.format}, Fokus-Produkt=${reportData.ecommerceAnalysis.focusProduct?.id || 'keins'}`);
     }
   }
+
+  // Auch spaeter oder aus iframes registrierte Service Worker (z.B. Google-Tag): Den Header setzt nur der Browser.
+  reportData.serviceWorkerScripts = [...new Set(collector1.getAll()
+    .filter(r => r.headers['service-worker'] === 'script').map(r => r.url.split('?')[0]))];
 
   // Close first browser
   await browser1.close();
@@ -2429,7 +2431,7 @@ if (isMainModule) (async () => {
       if (directSelector) {
         try {
           rejectTried = Date.now();
-          await page2.locator(directSelector).first().click({ timeout: 5000 });
+          await clickPage(page2, directSelector, { timeout: 5000 });
           rejectClicked = true;
           console.log('  Reject-Button geklickt');
           await updateStatusBar(page2, 'Phase 4', 'Post-Reject – Reject geklickt, sammle Daten...', '');
@@ -2442,11 +2444,11 @@ if (isMainModule) (async () => {
       if (!rejectClicked && cmp.rejectSteps && cmp.rejectSteps.length === 2) {
         try {
           console.log('  Reject nicht direkt gefunden, versuche Two-Step...');
-          await page2.locator(cmp.rejectSteps[0]).first().click({ timeout: 5000 });
+          await clickPage(page2, cmp.rejectSteps[0], { timeout: 5000 });
           console.log(`  Step 1 geklickt (${cmp.rejectSteps[0]})`);
           await page2.waitForTimeout(2000);
           rejectTried = Date.now();
-          await page2.locator(cmp.rejectSteps[1]).first().click({ timeout: 5000 });
+          await clickPage(page2, cmp.rejectSteps[1], { timeout: 5000 });
           rejectClicked = true;
           console.log(`  Step 2 geklickt (${cmp.rejectSteps[1]})`);
         } catch (err) {
@@ -2460,7 +2462,6 @@ if (isMainModule) (async () => {
       await updateStatusBar(page2, 'Phase 4', 'Warte auf manuellen Reject...', '');
       const answer = await showConsentCard(page2, 'REJECT');
       rejectTried = Date.now();
-      await removeConsentCard(page2);
       if (answer === 'none') {
         rejectSkipped = 'manual';
         console.log('  Keine Ablehnung moeglich (manuell bestaetigt) – Post-Reject wird nicht ausgewertet');
@@ -2604,6 +2605,9 @@ if (isMainModule) (async () => {
   console.log(` Report: ${reportFile}`);
   if (harFile) console.log(` HAR:    ${harFile}`);
   console.log(`=======================================\n`);
-})();
+})().catch((err) => {
+  console.error(`\nFEHLER: Audit abgebrochen: ${errorText(err)}`);
+  process.exit(1);
+});
 
 export { generateReport, analyzeRequestPayloads, analyzeConsentModeTransition, analyzeEcommerceProducts };

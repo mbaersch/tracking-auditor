@@ -16,7 +16,7 @@ Alle Befehle laufen im **Repository-Root** (dort wo `flow-analyze.js` liegt).
 ## Zwei Wege der Aufnahme
 
 1. **HAR selbst aufnehmen (empfohlen, robust):** DevTools -> Network -> **"Preserve log" AN** -> Funnel durchklicken (bis Adresseingabe, **kein Kaufabschluss**) -> **"Save all as HAR with content"**. Dann mit `flow-analyze.js` auswerten.
-2. **Live-Recorder (`flow-recorder.js`):** komfortabler, aber fragiler (Phasen-Overlay kann hinter CMP-Bannern liegen). Nur nutzen, wenn der User es ausdruecklich will oder die zeitliche Consent-Phase (vor/nach Consent) gebraucht wird.
+2. **Live-Recorder (`flow-recorder.js`):** komfortabler, die Phasen-Karte erscheint in jedem Tab. Der Browser startet aber ohne eigenes Profil (kein Login, keine Extensions). Nur nutzen, wenn der User es ausdruecklich will oder die zeitliche Consent-Phase (vor/nach Consent) gebraucht wird.
 
 ## Workflow
 

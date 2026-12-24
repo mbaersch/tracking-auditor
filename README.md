@@ -44,7 +44,7 @@ cmp-library.json  Datenbank bekannter CMP-Selektoren (accept/reject, ~123 CMPs)
 tracking-vendors.json  Datenbank bekannter Tracking-Produkte (Scripts, Endpoints, Domains)
 test/             Tests (node --test) mit Report-Baselines, Browser-Test unter test/browser/
 test-pages/       Testseiten mit statischem Server (z.B. CSP-Testseite)
-lib/              Gemeinsame Module: Request-Collector, Klassifizierung, Consent Mode, HAR-Export
+lib/              Gemeinsame Module: Overlay-Technik, Request-Collector, Klassifizierung, Consent Mode, HAR-Export
 reports/          Ablageort fuer generierte Reports (lokal, nicht im Repo)
 ```
 
@@ -133,7 +133,7 @@ Im interaktiven Modus navigierst du selbst durch den Shop. Eine schwebende Card 
 
 ## Audit-Phasen
 
-Eine rote Status Bar im Browser zeigt den aktuellen Fortschritt in Echtzeit. Verdeckt sie Elemente der Seite, laesst sie sich verschieben; beim Hover wird sie durchscheinend.
+Eine rote Status Bar im Browser zeigt den aktuellen Fortschritt in Echtzeit. Sie laesst Klicks auf darunterliegende Elemente durch und wird unter dem Mauszeiger durchscheinend; nur ihre Buttons und der Griff links (zum Verschieben) nehmen Klicks an.
 
 ![CMP-Erkennung mit StatusBar und Dropdown](images/cmp-detection-statusbar.png)
 
@@ -183,9 +183,10 @@ Alle interaktiven Elemente (Dialoge, Click-Prompts, Selektor-Eingabe) werden als
 
 - **Dialoge** sind per Drag verschiebbar, falls sie CMP-Banner verdecken
 - **Click-Prompts** erscheinen als schwebende Card am unteren Rand ohne die Seite zu verdecken
-- **E-Commerce-Prompts** fuehren durch die interaktiven Schritte; sie ueberleben Seitennavigation (automatische Re-Injection)
+- **E-Commerce-Prompts** fuehren durch die interaktiven Schritte
 - **Status Bar** zeigt Phase, Fortschritt und CMP-Auswahl-Dropdown waehrend der Erkennung
-- CSS ist gegen globale Resets gehaertet (funktioniert auf jeder Seite)
+- Alle Einblendungen ueberstehen Neuladen und Navigation. Wird das Browserfenster geschlossen, bricht das Script mit einer Meldung ab (der Flow-Recorder wertet das bis dahin Aufgezeichnete aus)
+- Sie sind vom CSS und von der Content-Security-Policy der Seite unabhaengig und reagieren nur auf echte Klicks: Weder die Seite noch ihre iframes koennen einen Dialog beantworten
 
 ## Interaktiver E-Commerce-Modus
 
@@ -210,7 +211,7 @@ Oeffnet sich eine Seite in einem neuen Tab (Link mit `target="_blank"` oder per 
 **Add-to-Cart Besonderheiten:**
 - Nach "Bereit" beginnt die Request-Phase des Schritts und ein dataLayer-Monkey-Patch
 - Der naechste Klick auf der Seite wird automatisch als Add-to-Cart erkannt
-- Falls der Klick eine Navigation ausloest (z.B. Redirect zum Warenkorb), werden dataLayer-Events von _beiden_ Seiten erfasst: die Events vor der Navigation (per Monkey-Patch + `exposeFunction`) und die Events auf der neuen Seite
+- Falls der Klick eine Navigation ausloest (z.B. Redirect zum Warenkorb), werden dataLayer-Events von _beiden_ Seiten erfasst: die Events vor der Navigation (per Monkey-Patch) und die Events auf der neuen Seite
 
 Jeder Schritt ist per "Audit abschliessen" ueberspringbar. Der Report enthaelt nur die Schritte, die tatsaechlich durchlaufen wurden.
 
@@ -391,10 +392,20 @@ Die Testseiten lassen sich lokal mit `node test-pages/server.mjs` (Port 4174) au
 
 - Der Browser laeuft immer sichtbar (`headless: false`)
 - Der Reject-Durchlauf nutzt einen komplett separaten Browser-Prozess
-- Service Worker koennen dazu fuehren, dass Requests nicht erfasst werden (gtag nutzt SW wenn verfuegbar). Mit `--disable-sw` werden sie deregistriert
+- Service Worker koennen dazu fuehren, dass Requests nicht erfasst werden (gtag nutzt SW wenn verfuegbar). Mit `--disable-sw` werden die der Seite deregistriert. Unter **Hinweise** nennt der Report auch Service Worker, die erst nach dem Consent oder aus einem iframe geladen wurden (z.B. vom Google-Tag)
 - Auf Windows mit Git Bash werden relative URL-Pfade (z.B. `/kategorie/`) manchmal zu lokalen Pfaden umgeschrieben. Das Script erkennt und korrigiert das automatisch, alternativ volle URLs verwenden oder `MSYS_NO_PATHCONV=1` setzen
 
 ## Changelog
+
+### 2026-12-24 -- Dialoge und Status Bar
+- **Keine Haenger mehr:** Karten und Dialoge erscheinen nach dem Neuladen der Seite wieder (viele CMPs laden nach der Wahl neu). Wird das Fenster geschlossen, endet das Script mit einer Meldung statt endlos zu warten.
+- **Strenge CSP:** Die Dialoge von `learn.js` reagierten auf Seiten ohne `unsafe-inline` nicht, alle Einblendungen verloren dort ihr Aussehen.
+- **Nicht fernsteuerbar:** Bisher konnten Skripte der Seite und ihrer iframes die Dialoge beantworten.
+- **Status Bar:** Verdeckt keine Banner am oberen Rand mehr, weder fuer den automatischen noch fuer den eigenen Klick, und bleibt nach dem Neuladen sichtbar.
+- **Flow-Recorder:** Die Karte erscheint in allen Tabs und liegt ueber CMP-Bannern.
+- `learn.js`: Ein eingegebener Selektor wird auch dann geprueft, wenn er nach "Pruefen" noch geaendert wurde.
+- **Service Worker:** Der Hinweis "Keine Service Worker erkannt" beruecksichtigt jetzt auch spaeter und in iframes geladene.
+- `compare.js` nutzt dieselbe Consent-Card wie der Audit, der Button heisst dort jetzt "Cookies akzeptiert".
 
 ### 2026-12-24 -- CMPs ohne Ablehnung
 Bei 17 Eintraegen der CMP-Bibliothek stand fuer `accept` und `reject` derselbe Selektor: Der Reject-Durchlauf hat dort zugestimmt, der Report wies das Tracking danach als "trotz Reject" aus. **Audits mit diesen CMPs sollten wiederholt werden:** SecurePrivacy, Cookie Cracker, DNN Cookie Consent, Enzuzo, EU Cookie Directive Lite, EU Cookie Law, GDPR Cookie Consent, GDPR Tools, Oil.js, Simple Cookie Notification Bar, Simple GDPR Cookie Compliance, WF Cookie Consent, DSGVO Tools Cookie Hinweis, BE GDPR, MediaWiki CookieWarning, Magento 1 Cookie Restriction.

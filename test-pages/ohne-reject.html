@@ -15,7 +15,6 @@
   <ul>
     <li><code>?cmp=enzuzo</code>: laut CMP-Bibliothek ohne Ablehnung (<code>acceptOnly</code>)</li>
     <li><code>?cmp=mediawiki</code>: ohne Reject-Selektor in der Bibliothek, der Audit fragt manuell</li>
-    <li><code>&amp;antwort=keine</code>: bestaetigt in der Consent-Card selbst, dass es keine Ablehnung gibt (fuer den Test)</li>
   </ul>
   <div id="banner"></div>
   <script>
@@ -29,12 +28,6 @@
       document.cookie = 'zugestimmt=1; path=/';
       banner.remove();
     });
-    if (params.get('antwort') === 'keine') {
-      const timer = setInterval(() => {
-        const button = document.getElementById('__audit-consent-none');
-        if (button && !button.disabled) { clearInterval(timer); button.click(); }
-      }, 200);
-    }
   </script>
 </body>
 </html>

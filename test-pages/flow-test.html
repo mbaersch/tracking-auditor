@@ -6,18 +6,7 @@
 </head>
 <body>
   <h1>Testseite fuer den Flow-Recorder</h1>
-  <p>Klickt im Overlay des Recorders eine Phase an, sendet dort einen GA4-Hit und beendet die Aufnahme.</p>
-  <script>
-    const timer = setInterval(() => {
-      const phase = document.querySelector('.__flow-btn[data-phase="checkout"]');
-      if (!phase) return;
-      clearInterval(timer);
-      phase.click();
-      setTimeout(() => {
-        fetch('/g/collect?v=2&tid=G-FAKE12345&cid=test&en=begin_checkout').catch(() => {});
-        setTimeout(() => document.getElementById('__flow-fin').click(), 500);
-      }, 300);
-    }, 200);
-  </script>
+  <p>Der Button sendet einen GA4-Hit.</p>
+  <button id="hit" onclick="fetch('/g/collect?v=2&tid=G-FAKE12345&cid=test&en=begin_checkout').catch(() => {})">Checkout-Hit</button>
 </body>
 </html>

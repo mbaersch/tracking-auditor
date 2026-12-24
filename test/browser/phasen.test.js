@@ -2,13 +2,13 @@
 // "trotz Reject" gelten, auch wenn er nach der Bestandsaufnahme oder vor der Bestaetigung lief.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { chromium } from '../../lib/playwright.js';
 import { createCollector } from '../../lib/collector.js';
 import { openPage } from '../../lib/page-load.js';
 import { measureSide } from '../../compare.js';
 import { startServer } from '../../test-pages/server.mjs';
 import { auditSeite, starte } from './audit-lauf.js';
+import { klickeKarte } from './bediener.js';
+import { mitServer, mitBrowser } from './hilfen.js';
 
 const gcsJePhase = (entries, phaseOf, urlOf) => {
   const result = {};
@@ -17,22 +17,6 @@ const gcsJePhase = (entries, phaseOf, urlOf) => {
   }
   return Object.fromEntries(Object.entries(result).map(([k, v]) => [k, [...v]]));
 };
-
-/** Kleiner Server: Pfad -> HTML oder Handler. */
-async function mitServer(seiten, fn) {
-  const server = createServer((req, res) => {
-    const seite = seiten[new URL(req.url, 'http://x').pathname];
-    if (typeof seite === 'function') return seite(req, res);
-    res.writeHead(seite === undefined ? 404 : 200, { 'content-type': 'text/html' }).end(seite ?? '');
-  });
-  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
-  try { return await fn(`http://127.0.0.1:${server.address().port}`); } finally { server.closeAllConnections(); server.close(); }
-}
-
-async function mitBrowser(fn) {
-  const browser = await chromium.launch();
-  try { return await fn(browser); } finally { await browser.close(); }
-}
 
 test('Audit: Grenze am Accept- und Reject-Klick, jeder Request einmal im HAR', { timeout: 240_000 }, async () => {
   const { code, out, report, har } = await auditSeite('phasen-test.html', 'phasen', ['--har']);
@@ -53,10 +37,10 @@ test('Vergleich: Grenze ist der Klick im Banner, nicht die Bestaetigung', { time
       const lauf = measureSide(browser, `http://127.0.0.1:${server.address().port}/phasen-test.html`, 'Test', 500);
       let page;
       while (!(page = browser.contexts()[0]?.pages()[0])) await new Promise(ok => setTimeout(ok, 50));
-      await page.locator('#__compare-card-btn.--ready').waitFor();
+      await page.waitForTimeout(3500);
       await page.click('#fc_ba');
       await page.waitForTimeout(1000);
-      await page.click('#__compare-card-btn');
+      await klickeKarte(page, 'Cookies akzeptiert');
       const { collector } = await lauf;
       assert.deepEqual(gcsJePhase(collector.getAll(), e => e.phase, e => e.url), {
         'pre-consent': ['G100'], 'post-consent': ['G111'],

@@ -14,7 +14,7 @@ test('acceptOnly in der Bibliothek: Post-Reject entfaellt und ist im Report begr
 });
 
 test('kein Reject-Selektor: Consent-Card mit "Keine Ablehnung möglich"', { timeout: 240_000 }, async () => {
-  const { code, out, report } = await auditSeite('ohne-reject.html?cmp=mediawiki&antwort=keine', 'manuell');
+  const { code, out, report } = await auditSeite('ohne-reject.html?cmp=mediawiki', 'manuell', [], [{ karte: 'Keine Ablehnung möglich' }]);
   assert.equal(code, 0, out);
   assert.match(out, /Kein eindeutiger Reject-Selektor fuer MediaWiki CookieWarning/);
   assert.doesNotMatch(out, /Reject-Button geklickt/);
