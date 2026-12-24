@@ -21,7 +21,7 @@ import { fileURLToPath } from 'url';
 import readline from 'readline';
 import {
   showMessage, showClickPrompt, showSelectorResult,
-  showTextInput, showConfirm, showCMPMatch, showCMPNameInput,
+  showTextInput, showConfirm, showCMPMatch, showCMPNameInput, showRejectChoice,
 } from './browser-ui.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -143,28 +143,22 @@ async function manualSelectorInput(page, label) {
 
 // ── Core flow: Terminal mode ──────────────────────────────────────────────────
 
-async function learnSelectorTerminal(browser, page, label, { knownShadowDom = false } = {}) {
+async function learnSelectorTerminal(browser, page, label, { allowNone = false } = {}) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1500);
 
-  // Shadow DOM bereits bekannt → direkt manuelle Eingabe
-  if (knownShadowDom) {
-    console.log(`\n→ Shadow DOM CMP – bitte ${label}-Selektor manuell eingeben.`);
-    console.log(`  Open DevTools, find the ${label} button, and copy its selector.`);
-    const selector = await manualSelectorInput(page, label);
-    return { selector, shadowDom: true };
-  }
-
   console.log(`\n→ Browser is open. Please click the ${label} button now...`);
   console.log(`  (If nothing happens after clicking, the CMP uses Shadow DOM – just press Enter)`);
+  if (allowNone) console.log(`  (If the banner offers no ${label} option, type "none" and press Enter)`);
 
   const result = await Promise.race([
     waitForClick(page),
     new Promise(res => {
       const rl = readline.createInterface({ input: process.stdin });
-      rl.once('line', () => { rl.close(); res(null); });
+      rl.once('line', (line) => { rl.close(); res(allowNone && line.trim().toLowerCase() === 'none' ? { none: true } : null); });
     }),
   ]);
+  if (result?.none) return { none: true };
 
   if (!result || !isPlausibleResult(result)) {
     if (result) console.log(`\n⚠ Click landed on <${result.tag}> – likely Shadow DOM.`);
@@ -201,7 +195,7 @@ async function learnSelectorTerminal(browser, page, label, { knownShadowDom = fa
   return { selector: result.selector, shadowDom: false };
 }
 
-async function learnTwoStepRejectTerminal(browser, url, { knownShadowDom = false } = {}) {
+async function learnTwoStepRejectTerminal(browser, url) {
   const context = await browser.newContext({ viewport: null });
   const page = await context.newPage();
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -209,24 +203,31 @@ async function learnTwoStepRejectTerminal(browser, url, { knownShadowDom = false
 
   let step1Selector;
 
-  if (knownShadowDom) {
-    // Shadow DOM bekannt → direkt manuelle Eingabe
-    console.log(`\n→ Shadow DOM CMP – bitte SETTINGS/MORE-Selektor (Step 1) manuell eingeben.`);
-    step1Selector = await manualSelectorInput(page, 'SETTINGS/MORE (Step 1)');
+  console.log(`\n→ TWO-STEP REJECT: Bitte klicke den Settings/More-Button (1. Schritt)...`);
+  console.log(`  (Wenn nichts passiert, drücke Enter für manuelle Eingabe)`);
+
+  const result1 = await Promise.race([
+    waitForClick(page),
+    new Promise(res => {
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.once('line', () => { rl.close(); res(null); });
+    }),
+  ]);
+
+  if (!result1 || !isPlausibleResult(result1)) {
+    if (result1) console.log(`\n⚠ Click landed on <${result1.tag}> – likely Shadow DOM.`);
+    console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
+    const freshContext = await browser.newContext({ viewport: null });
+    const freshPage = await freshContext.newPage();
+    await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await freshPage.waitForTimeout(1500);
+    step1Selector = await manualSelectorInput(freshPage, 'SETTINGS/MORE (Step 1)');
+    await freshContext.close();
   } else {
-    console.log(`\n→ TWO-STEP REJECT: Bitte klicke den Settings/More-Button (1. Schritt)...`);
-    console.log(`  (Wenn nichts passiert, drücke Enter für manuelle Eingabe)`);
-
-    const result1 = await Promise.race([
-      waitForClick(page),
-      new Promise(res => {
-        const rl = readline.createInterface({ input: process.stdin });
-        rl.once('line', () => { rl.close(); res(null); });
-      }),
-    ]);
-
-    if (!result1 || !isPlausibleResult(result1)) {
-      if (result1) console.log(`\n⚠ Click landed on <${result1.tag}> – likely Shadow DOM.`);
+    // Step 1 auto-detected
+    console.log(`\n✓ Click captured: ${result1.selector} (${result1.text ?? '—'})`);
+    const confirmed1 = await prompt('\n  Use this selector for Step 1? [Y/n] ');
+    if (confirmed1.toLowerCase() === 'n') {
       console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
       const freshContext = await browser.newContext({ viewport: null });
       const freshPage = await freshContext.newPage();
@@ -235,20 +236,7 @@ async function learnTwoStepRejectTerminal(browser, url, { knownShadowDom = false
       step1Selector = await manualSelectorInput(freshPage, 'SETTINGS/MORE (Step 1)');
       await freshContext.close();
     } else {
-      // Step 1 auto-detected
-      console.log(`\n✓ Click captured: ${result1.selector} (${result1.text ?? '—'})`);
-      const confirmed1 = await prompt('\n  Use this selector for Step 1? [Y/n] ');
-      if (confirmed1.toLowerCase() === 'n') {
-        console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
-        const freshContext = await browser.newContext({ viewport: null });
-        const freshPage = await freshContext.newPage();
-        await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-        await freshPage.waitForTimeout(1500);
-        step1Selector = await manualSelectorInput(freshPage, 'SETTINGS/MORE (Step 1)');
-        await freshContext.close();
-      } else {
-        step1Selector = result1.selector;
-      }
+      step1Selector = result1.selector;
     }
   }
 
@@ -265,33 +253,27 @@ async function learnTwoStepRejectTerminal(browser, url, { knownShadowDom = false
 
   let step2Selector;
 
-  if (knownShadowDom) {
-    // Shadow DOM bekannt → direkt manuelle Eingabe
-    console.log(`\n→ Shadow DOM CMP – bitte REJECT-Selektor (Step 2) manuell eingeben.`);
+  console.log(`\n→ TWO-STEP REJECT: Bitte klicke den Reject-Button (2. Schritt)...`);
+  console.log(`  (Wenn nichts passiert, drücke Enter für manuelle Eingabe)`);
+
+  const result2 = await Promise.race([
+    waitForClick(pg2),
+    new Promise(res => {
+      const rl = readline.createInterface({ input: process.stdin });
+      rl.once('line', () => { rl.close(); res(null); });
+    }),
+  ]);
+
+  if (!result2 || !isPlausibleResult(result2)) {
+    if (result2) console.log(`\n⚠ Click landed on <${result2.tag}> – likely Shadow DOM.`);
     step2Selector = await manualSelectorInput(pg2, 'REJECT (Step 2)');
   } else {
-    console.log(`\n→ TWO-STEP REJECT: Bitte klicke den Reject-Button (2. Schritt)...`);
-    console.log(`  (Wenn nichts passiert, drücke Enter für manuelle Eingabe)`);
-
-    const result2 = await Promise.race([
-      waitForClick(pg2),
-      new Promise(res => {
-        const rl = readline.createInterface({ input: process.stdin });
-        rl.once('line', () => { rl.close(); res(null); });
-      }),
-    ]);
-
-    if (!result2 || !isPlausibleResult(result2)) {
-      if (result2) console.log(`\n⚠ Click landed on <${result2.tag}> – likely Shadow DOM.`);
+    console.log(`\n✓ Click captured: ${result2.selector} (${result2.text ?? '—'})`);
+    const confirmed2 = await prompt('\n  Use this selector for Step 2? [Y/n] ');
+    if (confirmed2.toLowerCase() === 'n') {
       step2Selector = await manualSelectorInput(pg2, 'REJECT (Step 2)');
     } else {
-      console.log(`\n✓ Click captured: ${result2.selector} (${result2.text ?? '—'})`);
-      const confirmed2 = await prompt('\n  Use this selector for Step 2? [Y/n] ');
-      if (confirmed2.toLowerCase() === 'n') {
-        step2Selector = await manualSelectorInput(pg2, 'REJECT (Step 2)');
-      } else {
-        step2Selector = result2.selector;
-      }
+      step2Selector = result2.selector;
     }
   }
 
@@ -390,18 +372,12 @@ async function showShadowDomHint(page, label) {
 
 // ── Core flow: Browser-UI mode ────────────────────────────────────────────────
 
-async function learnSelectorBrowserUI(browser, page, label, { knownShadowDom = false } = {}) {
+async function learnSelectorBrowserUI(browser, page, label, { allowNone = false } = {}) {
   await page.goto(url, { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(1500);
 
-  // Shadow DOM bereits bekannt → Klick-Prompt ueberspringen
-  if (knownShadowDom) {
-    await showShadowDomHint(page, label);
-    const selector = await showTextInput(page, `${label}-Selektor eingeben`);
-    return { selector, shadowDom: true };
-  }
-
-  const result = await showClickPrompt(page, label);
+  const result = await showClickPrompt(page, label, { noneLabel: allowNone ? 'Keine Ablehnung möglich' : null });
+  if (result.none) return { none: true };
 
   if (!result || !isPlausibleResult(result)) {
     console.log(`  Shadow DOM erkannt – neuer Browser-Kontext wird erstellt...`);
@@ -432,7 +408,7 @@ async function learnSelectorBrowserUI(browser, page, label, { knownShadowDom = f
   return { selector: result.selector, shadowDom: false };
 }
 
-async function learnTwoStepRejectBrowserUI(browser, url, { knownShadowDom = false } = {}) {
+async function learnTwoStepRejectBrowserUI(browser, url) {
   const context = await browser.newContext({ viewport: null });
   const page = await context.newPage();
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -440,40 +416,34 @@ async function learnTwoStepRejectBrowserUI(browser, url, { knownShadowDom = fals
 
   let step1Selector;
 
-  if (knownShadowDom) {
-    // Shadow DOM bekannt → Klick-Prompt ueberspringen
-    await showShadowDomHint(page, 'SETTINGS/MORE (Step 1)');
-    step1Selector = await showTextInput(page, 'Settings/More-Selektor eingeben (Step 1)');
+  // Step 1: Settings/More button
+  await showMessage(page, 'Two-Step Reject: Bitte klicke den Settings/More-Button (1. Schritt).', { type: 'info', title: 'Two-Step Reject' });
+
+  const result1 = await showClickPrompt(page, 'SETTINGS/MORE (Step 1)');
+
+  if (!result1 || !isPlausibleResult(result1)) {
+    console.log(`  Shadow DOM erkannt – neuer Browser-Kontext wird erstellt...`);
+    const freshContext = await browser.newContext({ viewport: null });
+    const freshPage = await freshContext.newPage();
+    await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await freshPage.waitForTimeout(1500);
+    if (result1) {
+      await showShadowDomHint(freshPage, 'SETTINGS/MORE (Step 1)');
+    }
+    step1Selector = await showTextInput(freshPage, 'Settings/More-Selektor eingeben (Step 1)');
+    await freshContext.close();
   } else {
-    // Step 1: Settings/More button
-    await showMessage(page, 'Two-Step Reject: Bitte klicke den Settings/More-Button (1. Schritt).', { type: 'info', title: 'Two-Step Reject' });
-
-    const result1 = await showClickPrompt(page, 'SETTINGS/MORE (Step 1)');
-
-    if (!result1 || !isPlausibleResult(result1)) {
-      console.log(`  Shadow DOM erkannt – neuer Browser-Kontext wird erstellt...`);
+    const { confirmed } = await showSelectorResult(page, result1, 'SETTINGS/MORE (Step 1)');
+    if (!confirmed) {
+      console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
       const freshContext = await browser.newContext({ viewport: null });
       const freshPage = await freshContext.newPage();
       await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
       await freshPage.waitForTimeout(1500);
-      if (result1) {
-        await showShadowDomHint(freshPage, 'SETTINGS/MORE (Step 1)');
-      }
       step1Selector = await showTextInput(freshPage, 'Settings/More-Selektor eingeben (Step 1)');
       await freshContext.close();
     } else {
-      const { confirmed } = await showSelectorResult(page, result1, 'SETTINGS/MORE (Step 1)');
-      if (!confirmed) {
-        console.log(`  Neuer Browser-Kontext (saubere Cookies) wird erstellt...`);
-        const freshContext = await browser.newContext({ viewport: null });
-        const freshPage = await freshContext.newPage();
-        await freshPage.goto(url, { waitUntil: 'domcontentloaded' });
-        await freshPage.waitForTimeout(1500);
-        step1Selector = await showTextInput(freshPage, 'Settings/More-Selektor eingeben (Step 1)');
-        await freshContext.close();
-      } else {
-        step1Selector = result1.selector;
-      }
+      step1Selector = result1.selector;
     }
   }
 
@@ -490,33 +460,27 @@ async function learnTwoStepRejectBrowserUI(browser, url, { knownShadowDom = fals
 
   let step2Selector;
 
-  if (knownShadowDom) {
-    // Shadow DOM bekannt → direkt Hint + Input
-    await showShadowDomHint(pg2, 'REJECT (Step 2)');
+  // Step 2: Reject button
+  await showMessage(pg2, 'Zweiter Layer geoeffnet. Bitte klicke den Reject-Button (2. Schritt).', { type: 'info', title: 'Two-Step Reject' });
+
+  const result2 = await showClickPrompt(pg2, 'REJECT (Step 2)');
+
+  if (!result2 || !isPlausibleResult(result2)) {
+    // Seite neu laden + Step 1 erneut klicken damit zweiter Layer wieder sichtbar ist
+    await pg2.goto(url, { waitUntil: 'domcontentloaded' });
+    await pg2.waitForTimeout(1500);
+    await pg2.locator(step1Selector).first().click({ timeout: 10000 });
+    await pg2.waitForTimeout(2000);
+    if (result2) {
+      await showShadowDomHint(pg2, 'REJECT (Step 2)');
+    }
     step2Selector = await showTextInput(pg2, 'Reject-Selektor eingeben (Step 2)');
   } else {
-    // Step 2: Reject button
-    await showMessage(pg2, 'Zweiter Layer geoeffnet. Bitte klicke den Reject-Button (2. Schritt).', { type: 'info', title: 'Two-Step Reject' });
-
-    const result2 = await showClickPrompt(pg2, 'REJECT (Step 2)');
-
-    if (!result2 || !isPlausibleResult(result2)) {
-      // Seite neu laden + Step 1 erneut klicken damit zweiter Layer wieder sichtbar ist
-      await pg2.goto(url, { waitUntil: 'domcontentloaded' });
-      await pg2.waitForTimeout(1500);
-      await pg2.locator(step1Selector).first().click({ timeout: 10000 });
-      await pg2.waitForTimeout(2000);
-      if (result2) {
-        await showShadowDomHint(pg2, 'REJECT (Step 2)');
-      }
+    const { confirmed } = await showSelectorResult(pg2, result2, 'REJECT (Step 2)');
+    if (!confirmed) {
       step2Selector = await showTextInput(pg2, 'Reject-Selektor eingeben (Step 2)');
     } else {
-      const { confirmed } = await showSelectorResult(pg2, result2, 'REJECT (Step 2)');
-      if (!confirmed) {
-        step2Selector = await showTextInput(pg2, 'Reject-Selektor eingeben (Step 2)');
-      } else {
-        step2Selector = result2.selector;
-      }
+      step2Selector = result2.selector;
     }
   }
 
@@ -567,6 +531,7 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
   const learnTwoStep = useTerminal ? learnTwoStepRejectTerminal : learnTwoStepRejectBrowserUI;
 
   let acceptSelector, rejectSelector, rejectSteps;
+  let acceptOnly = false; // Banner bietet keine Ablehnung
   let shadowDomDetected = false;
 
   // ── Phase 1: Accept lernen ──
@@ -589,17 +554,19 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
       await p2.goto(url, { waitUntil: 'domcontentloaded' });
       await p2.waitForTimeout(1500);
 
-      let needsTwoStep = twoStepReject; // CLI-Flag als Default
-      if (!twoStepReject) {
+      let rejectChoice = twoStepReject ? 'two-step' : null; // CLI-Flag als Default
+      if (!rejectChoice) {
         if (useTerminal) {
-          const answer = await prompt('\n  Ist der Ablehnen-Button direkt sichtbar? [Y/n] ');
-          needsTwoStep = answer.toLowerCase() === 'n';
+          const answer = (await prompt('\n  Ist der Ablehnen-Button direkt sichtbar? (none = keine Ablehnung moeglich) [Y/n/none] ')).toLowerCase();
+          rejectChoice = answer === 'none' ? 'none' : answer === 'n' ? 'two-step' : 'direct';
         } else {
-          needsTwoStep = !(await showConfirm(p2, 'Ist der Ablehnen-Button direkt sichtbar?'));
+          rejectChoice = await showRejectChoice(p2);
         }
       }
 
-      if (needsTwoStep) {
+      if (rejectChoice === 'none') {
+        acceptOnly = true;
+      } else if (rejectChoice === 'two-step') {
         // Two-Step: Step 1 (Settings/More)
         let step1;
         if (useTerminal) {
@@ -663,11 +630,20 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
     console.log('\n─ Restarting browser fresh for reject button ─');
     const { browser: b2, page: p2 } = await launchFresh();
     try {
-      const result = await learnSelector(b2, p2, 'REJECT');
-      rejectSelector = result.selector;
+      const result = await learnSelector(b2, p2, 'REJECT', { allowNone: true });
+      if (result.none) acceptOnly = true;
+      else rejectSelector = result.selector;
     } finally {
       await b2.close();
     }
+  }
+
+  if (acceptOnly) {
+    console.log('  → Keine Ablehnung moeglich, wird als acceptOnly gespeichert.');
+  } else if (rejectSelector === acceptSelector && !rejectSteps) {
+    // Als Reject gespeichert wuerde der Selektor im Audit zustimmen statt abzulehnen.
+    console.log('  ⚠ Reject-Selektor entspricht dem Accept-Selektor und wird nicht gespeichert (Audit fragt Reject dann manuell ab).');
+    rejectSelector = null;
   }
 
   // ── Phase 3: Library-Matching ──
@@ -677,7 +653,7 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
   if (matches.length > 0) {
     console.log(`\n🔍 ${matches.length} Library-Match(es) gefunden:`);
     for (const m of matches) {
-      console.log(`  - ${m.name} (${m.key}): accept=${m.accept}, reject=${m.reject}`);
+      console.log(`  - ${m.name} (${m.key}): accept=${m.accept}, reject=${m.reject || '–'}`);
     }
 
     for (const match of matches) {
@@ -685,7 +661,7 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
       if (useTerminal) {
         console.log(`\n  Match: ${match.name} (${match.key})`);
         console.log(`    Accept: ${match.accept}`);
-        console.log(`    Reject: ${match.reject}`);
+        console.log(`    Reject: ${match.reject || '–'}`);
         const answer = await prompt('  Diesen Eintrag verwenden? [y/N] ');
         useExisting = answer.toLowerCase() === 'y';
       } else {
@@ -837,7 +813,8 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
   lib[key] = {
     name: cmpName,
     accept: acceptSelector,
-    reject: rejectSelector,
+    reject: rejectSelector || null,
+    ...(acceptOnly ? { acceptOnly: true } : {}),
     ...(rejectSteps ? { rejectSteps } : {}),
     ...(detectSelectors.length > 0 ? { detect: detectSelectors } : {}),
     shadowDom: acceptSelector.startsWith('[data-') || !acceptSelector.startsWith('#'),
@@ -849,7 +826,7 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
 
   console.log(`\n✓ Saved to cmp-library.json:`);
   console.log(`  ${key}.accept = ${acceptSelector}`);
-  console.log(`  ${key}.reject = ${rejectSelector}`);
+  console.log(`  ${key}.reject = ${rejectSelector || (acceptOnly ? 'keine Ablehnung moeglich (acceptOnly)' : '– (manuell im Audit)')}`);
   if (rejectSteps) {
     console.log(`  ${key}.rejectSteps = ${JSON.stringify(rejectSteps)}`);
   }

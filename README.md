@@ -9,7 +9,7 @@ Vier Hauptfunktionen:
 3. **[Tracking-Vergleich](#3-tracking-vergleich-comparejs)** -- Zwei Setups gegeneinander vergleichen (z.B. Live vs. sGTM)
 4. **[Asynchroner Flow-Vergleich](#4-asynchroner-flow-vergleich-har-basiert)** -- Einen Checkout-Flow ueber die Zeit vergleichen (Baseline vorher, Delta nachher), inkl. PII-Nachweis pro Vendor
 
-Die CMP-Bibliothek erkennt aktuell **124 Consent-Banner und CMPs** automatisch (Accept/Reject-Selektoren in [`cmp-library.json`](cmp-library.json)) -- siehe [Changelog](#changelog) zum Wachstum.
+Die CMP-Bibliothek erkennt aktuell **123 Consent-Banner und CMPs** automatisch (Accept/Reject-Selektoren in [`cmp-library.json`](cmp-library.json)) -- siehe [Changelog](#changelog) zum Wachstum.
 
 Beispiel-Reports: [Audit-Report](examples/audit-example-report.md) | [Tracking-Vergleich](examples/compare-example-report.md)
 
@@ -40,7 +40,7 @@ pii-lib/          Vendored PII/Event-Parser (Snapshot aus der Tracking-Auditor-E
 abgleich/         Abgleich der Dienst-Erkennung mit Extension, EC Data Validator und Stage in a Box
 learn.js          CMP-Selektoren einsammeln und in cmp-library.json speichern
 browser-ui.js     Browser-Overlay-Komponenten (Dialoge, Status Bar, Click-Prompts)
-cmp-library.json  Datenbank bekannter CMP-Selektoren (accept/reject, ~124 CMPs)
+cmp-library.json  Datenbank bekannter CMP-Selektoren (accept/reject, ~123 CMPs)
 tracking-vendors.json  Datenbank bekannter Tracking-Produkte (Scripts, Endpoints, Domains)
 test/             Tests (node --test) mit Report-Baselines, Browser-Test unter test/browser/
 test-pages/       Testseiten mit statischem Server (z.B. CSP-Testseite)
@@ -73,7 +73,7 @@ node learn.js --url https://example.com --cmp "Usercentrics"
 4. Bei Shadow DOM CMPs: schwebende Hint-Card (kein Overlay) -- Seite bleibt fuer DevTools zugaenglich, Selektor wird manuell eingegeben und live validiert
 
 ![learn.js: Shadow DOM Hint Card](images/learn-shadow-dom-hint.png)
-5. Browser-Neustart, dann Reject-Button. Bei Shadow DOM wird interaktiv gefragt, ob der Reject-Button direkt sichtbar ist oder ein Zwischenschritt noetig ist (Two-Step)
+5. Browser-Neustart, dann Reject-Button. Bei Shadow DOM wird interaktiv gefragt, ob der Reject-Button direkt sichtbar ist oder ein Zwischenschritt noetig ist (Two-Step). Bietet der Banner keine Ablehnung an, das per **Keine Ablehnung möglich** bestaetigen: Der Eintrag bekommt `"reject": null` und `"acceptOnly": true`
 
 ![learn.js: Two-Step Reject Abfrage](images/learn-two-step-reject.png)
 6. **Library-Matching:** Gelernte Selektoren werden gegen bestehende Eintraege geprueft -- bei Match kann der existierende Eintrag wiederverwendet werden
@@ -143,7 +143,10 @@ Eine rote Status Bar im Browser zeigt den aktuellen Fortschritt in Echtzeit. Ver
 2b. **Deep Analysis** (nach jeder Phase, sofern nicht `--no-payload-analysis`) -- CSP-Violations sammeln (blockierte Tracking-Requests), Stape Custom Loader Transport dekodieren (Base64-codierte Google-URLs; beim Loader v2.1 zusaetzlich per XOR verschleiert, Schluessel aus dem Dateinamen), TAGGRS Custom Loader Transport erkennen (AES-verschluesselter Envelope -- nur Existenznachweis, keine Entschluesselung), Enhanced Conversions / Dynamic Remarketing / Meta CAPI aus Request-Payloads erkennen
 3. **Post-Accept** -- CMP Accept klicken, Diffs gegenueber Pre-Consent erfassen
 4. **E-Commerce** (optional) -- Automatisch (`--category`) oder interaktiv (`--ecom`). Pro Schritt: dataLayer + Requests + Consent Mode + Cookie/localStorage-Diff
-5. **Post-Reject** -- Komplett neuer Browser, Reject klicken, Diffs erfassen
+5. **Post-Reject** -- Komplett neuer Browser, Reject klicken, Diffs erfassen. Je nach Eintrag in `cmp-library.json`:
+   - eigener `reject`-Selektor oder `rejectSteps`: automatischer Klick
+   - `acceptOnly: true` (CMP bietet keine Ablehnung): Der Durchlauf entfaellt, der Report weist Post-Reject als "nicht geprueft" aus
+   - kein `reject`-Selektor und kein `acceptOnly`: manueller Modus fuer diesen Schritt
 6. **Report** -- Markdown-Ausgabe nach `reports/<project>/audit-<YYYY-MM-DD-HHMM>.md`
 
 ### Manueller Modus
@@ -152,7 +155,7 @@ Wenn die CMP-Auto-Erkennung fehlschlaegt oder per Skip-Button uebersprungen wird
 
 ![Consent Card fuer manuelle Consent-Bestaetigung](images/consent-card.png)
 
-Die Card fordert zum manuellen Akzeptieren/Ablehnen auf der Seite auf. Nach dem Klick auf den CMP-Button wird per "Cookies akzeptiert" bestaetigt und der Audit laeuft weiter. Es findet kein CMP-Lernprozess statt -- dafuer gibt es `learn.js`.
+Die Card fordert zum manuellen Akzeptieren/Ablehnen auf der Seite auf. Nach dem Klick auf den CMP-Button wird per "Cookies akzeptiert" bzw. "Cookies abgelehnt" bestaetigt und der Audit laeuft weiter. Bietet der Banner keine Ablehnung an, im Reject-Schritt **Keine Ablehnung möglich** waehlen: Post-Reject wird dann nicht ausgewertet und im Report so ausgewiesen. Es findet kein CMP-Lernprozess statt -- dafuer gibt es `learn.js`.
 
 ## Report-Inhalte
 
@@ -390,6 +393,14 @@ Die Testseiten lassen sich lokal mit `node test-pages/server.mjs` (Port 4174) au
 
 ## Changelog
 
+### 2026-12-24 -- CMPs ohne Ablehnung
+Bei 17 Eintraegen der CMP-Bibliothek stand fuer `accept` und `reject` derselbe Selektor: Der Reject-Durchlauf hat dort zugestimmt, der Report wies das Tracking danach als "trotz Reject" aus. **Audits mit diesen CMPs sollten wiederholt werden:** SecurePrivacy, Cookie Cracker, DNN Cookie Consent, Enzuzo, EU Cookie Directive Lite, EU Cookie Law, GDPR Cookie Consent, GDPR Tools, Oil.js, Simple Cookie Notification Bar, Simple GDPR Cookie Compliance, WF Cookie Consent, DSGVO Tools Cookie Hinweis, BE GDPR, MediaWiki CookieWarning, Magento 1 Cookie Restriction.
+
+- CMPs mit `acceptOnly: true` ueberspringen Post-Reject, der Report nennt den Grund. Ohne eindeutigen Reject-Selektor fragt der Audit manuell; die Consent-Card hat dafuer neu **Keine Ablehnung möglich**, `learn.js` ebenso.
+- KA Cookies: Der Reject-Selektor zeigte auf den Einstellungen-Button und ist entfernt (manueller Modus). Der Eintrag "None" (Shop-Hinweis von WooCommerce, keine CMP) ist geloescht.
+- "Manuell übernehmen" in der Status Bar bleibt waehrend der Pre-Consent-Phase sichtbar.
+- Das Projekt steht jetzt unter der [MIT-Lizenz](LICENSE).
+
 ### 2026-12-20 -- Seznam SEM, Shoptet, Browser-Fenster
 Seznam Event Measurement (`l.seznam.cz/sul.js`, `sem.seznam.cz/rtgconv`) wird als Tracking-Produkt erkannt, die native Shoptet Cookie-Bar steht in der CMP-Bibliothek (Beitrag von František Bujnovský). Die Browser-Fenster von Audit, Vergleich und CMP-Learn passen den Viewport an die Fenstergroesse an, die Status Bar laesst sich verschieben, im interaktiven E-Commerce-Pfad werden neue Tabs mitverfolgt (Beitraege von Andreas Kaiser). E-Commerce-Schritte erfassen ihre Requests jetzt ab Beginn des Schritts statt erst nach dem Laden der Seite: Bisher fehlten dort die Hits beim Seitenladen, etwa GA4 `view_item` oder Meta `ViewContent` auf der Produktseite.
 
@@ -438,3 +449,7 @@ Die CMP-Bibliothek wuchs an einem Tag von **77 auf 122** Consent-Banner und CMPs
 ## Danke
 
 ♥️ Danke: Die Quelle für den Ausbau der CMP Bibliothek des Auditors von 77 auf 122 CMPs und Banner war eine von Joachim Nickel bereitgestellte CMP-Liste aus [exatics](https://www.exatics.de/).
+
+## Lizenz
+
+[MIT](LICENSE)

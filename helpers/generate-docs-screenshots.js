@@ -15,7 +15,7 @@ import {
   showClickPrompt,
   showSelectorResult,
   showConsentCard,
-  showConfirm,
+  showRejectChoice,
   showEcomStepPrompt,
   showEcomClickWait,
 } from '../browser-ui.js';
@@ -68,7 +68,7 @@ async function screenshot(page, filename) {
 
 async function removeAllUI(page) {
   await page.evaluate(() => {
-    // Overlay (showSelectorResult, showConfirm, etc.)
+    // Overlay (showSelectorResult, showRejectChoice, etc.)
     for (const id of ['__audit-overlay', '__audit-overlay-style']) {
       const el = document.getElementById(id);
       if (el) el.remove();
@@ -260,8 +260,8 @@ async function captureLearnExtras() {
       return;
     }
 
-    // showConfirm waits for button click -- don't await
-    const confirmPromise = showConfirm(page, 'Ist der Ablehnen-Button direkt sichtbar?');
+    // showRejectChoice waits for button click -- don't await
+    const confirmPromise = showRejectChoice(page);
     confirmPromise.catch(() => {});
 
     await page.waitForTimeout(RENDER_SETTLE_MS);

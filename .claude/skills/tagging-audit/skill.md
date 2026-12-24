@@ -48,7 +48,7 @@ Das ist alles. Der Browser oeffnet sich, die CMP wird automatisch erkannt (Dropd
 Report liegt unter `reports/<project>/audit-<YYYY-MM-DD-HHMM>.md`. Lies ihn und fasse die wichtigsten Findings zusammen:
 
 - **Pre-Consent Tracking** -- Tracker vor Consent-Entscheidung? (Verstoss)
-- **Tracking nach Reject** -- Bekannte Tracker trotz Reject? (Verstoss)
+- **Tracking nach Reject** -- Bekannte Tracker trotz Reject? (Verstoss). Steht dort "nicht geprueft", bietet die CMP keine Ablehnung an: das als eigenen Befund nennen, nicht als "kein Tracking nach Reject"
 - **Consent Mode** -- gcs/gcd Parameter vorhanden und korrekt? Bei Microsoft UET der `asc`-Wert (`D`/`G`): UET-Hits mit `asc=D` ohne UET-Cookies sind das Gegenstueck zu G100-Pings, kein Verstoss
 - **Cookie-Inventar** -- Anzahl Cookies pre vs. post Consent
 - **E-Commerce Events** -- dataLayer-Events vorhanden? Produktdaten konsistent?
@@ -70,7 +70,7 @@ Folgende Parameter helfen bei Sonderfaellen. Sie sind NICHT fuer den Normalfall 
 
 ### CMP wird nicht erkannt
 
-Die Auto-Erkennung deckt ~77 CMPs ab und bietet im Browser ein Dropdown zur manuellen Auswahl sowie einen Skip-Button. Im manuellen Modus erscheint eine Consent Card -- der User klickt Accept/Reject selbst und bestaetigt per Button. Falls die CMP unbekannt ist:
+Die Auto-Erkennung deckt ~120 CMPs ab und bietet im Browser ein Dropdown zur manuellen Auswahl sowie einen Skip-Button. Im manuellen Modus erscheint eine Consent Card -- der User klickt Accept/Reject selbst und bestaetigt per Button. Falls die CMP unbekannt ist:
 
 1. CMP zuerst einlernen mit dem **cmp-learn** Skill
 2. Dann Audit erneut starten (ohne `--cmp` -- die Auto-Erkennung findet die neu gelernte CMP)

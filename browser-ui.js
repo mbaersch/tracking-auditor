@@ -176,7 +176,7 @@ async function showOverlayAndWait(page, buildHTML) {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-export async function showMessage(page, message, { type = 'info', title = 'Audit Tool', timeout = 0 } = {}) {
+export async function showMessage(page, message, { type = 'info', title = 'Audit Tool' } = {}) {
   const icons = { info: '\u2139\uFE0F', warning: '\u26A0\uFE0F', error: '\u274C' };
   const icon = icons[type] || icons.info;
 
@@ -193,7 +193,12 @@ export async function showMessage(page, message, { type = 'info', title = 'Audit
   return result;
 }
 
-export async function showClickPrompt(page, label) {
+/**
+ * Floating prompt that captures the next click on the page.
+ * @param {string|null} noneLabel  optional button for "there is no such button"
+ * @returns {Promise<object>} element info, or { none: true }
+ */
+export async function showClickPrompt(page, label, { noneLabel = null } = {}) {
   const callbackName = nextCallbackName('click');
 
   let resolvePromise;
@@ -211,7 +216,7 @@ export async function showClickPrompt(page, label) {
   ];
 
   // Floating card at bottom — NO dark overlay so the page stays visible and clickable
-  await page.evaluate(({ styles, label, cbName }) => {
+  await page.evaluate(({ label, noneLabel, cbName }) => {
     const old = document.getElementById('__audit-clickprompt');
     if (old) old.remove();
     const oldStyle = document.getElementById('__audit-clickprompt-style');
@@ -219,7 +224,7 @@ export async function showClickPrompt(page, label) {
 
     const style = document.createElement('style');
     style.id = '__audit-clickprompt-style';
-    style.textContent = styles + `
+    style.textContent = `
       #__audit-clickprompt {
         position: fixed !important; bottom: 24px !important; left: 50% !important;
         transform: translateX(-50%) !important; z-index: 2147483647 !important;
@@ -247,6 +252,11 @@ export async function showClickPrompt(page, label) {
         animation: __audit-pulse 1.5s ease-in-out infinite;
       }
       @keyframes __audit-pulse { 0%, 100% { opacity: 0.6; } 50% { opacity: 1; } }
+      #__audit-clickprompt-none {
+        background: #fff !important; color: #374151 !important; border: 1px solid #d1d5db !important;
+        border-radius: 8px !important; padding: 8px 16px !important; margin: 12px 0 0 0 !important;
+        font-size: 13px !important; font-weight: 600 !important; cursor: pointer !important;
+      }
     `;
     document.head.appendChild(style);
 
@@ -257,11 +267,19 @@ export async function showClickPrompt(page, label) {
       '<div id="__audit-clickprompt-msg">Bitte klicke den <strong style="font-weight:700 !important;">' +
       label + '</strong>-Button auf der Seite.</div>' +
       '<div id="__audit-click-status">Warte auf Klick...</div>';
+    if (noneLabel) {
+      const noneBtn = document.createElement('button');
+      noneBtn.id = '__audit-clickprompt-none';
+      noneBtn.textContent = noneLabel;
+      noneBtn.addEventListener('click', () => window[cbName](JSON.stringify({ none: true })));
+      card.appendChild(noneBtn);
+    }
     document.body.appendChild(card);
 
     // Drag handling
     let dragging = false, startX, startY, origX, origY;
     card.addEventListener('mousedown', (e) => {
+      if (e.target.closest('button')) return;
       dragging = true;
       card.classList.add('--dragging');
       const rect = card.getBoundingClientRect();
@@ -285,7 +303,7 @@ export async function showClickPrompt(page, label) {
       dragging = false;
       card.classList.remove('--dragging');
     });
-  }, { styles: '', label: escapeHTML(label), cbName: callbackName });
+  }, { label: escapeHTML(label), noneLabel, cbName: callbackName });
 
   // Install click listener
   await page.evaluate((args) => {
@@ -349,11 +367,11 @@ export async function showClickPrompt(page, label) {
 
 export async function showSelectorResult(page, result, label) {
   const details = [
-    result.id ? `ID: ${result.id}` : null,
-    result.tag ? `Tag: &lt;${result.tag}&gt;` : null,
+    result.id ? `ID: ${escapeHTML(result.id)}` : null,
+    result.tag ? `Tag: &lt;${escapeHTML(result.tag)}&gt;` : null,
     result.text ? `Text: "${escapeHTML(result.text)}"` : null,
     result.classes ? `Klassen: ${escapeHTML(String(result.classes))}` : null,
-    result.allDataAttrs?.length ? `Data-Attrs: ${result.allDataAttrs.join(', ')}` : null,
+    result.allDataAttrs?.length ? `Data-Attrs: ${escapeHTML(result.allDataAttrs.join(', '))}` : null,
   ].filter(Boolean);
 
   const value = await showOverlayAndWait(page, (cb) => `
@@ -444,6 +462,24 @@ export async function showConfirm(page, message) {
   return value === 'yes';
 }
 
+/**
+ * Ask how the banner can be rejected.
+ * @returns {Promise<'direct'|'two-step'|'none'>}
+ */
+export async function showRejectChoice(page) {
+  return showOverlayAndWait(page, (cb) => `
+    <div class="__audit-card">
+      <div class="__audit-title">\u2753 Bestaetigung</div>
+      <div class="__audit-msg">Ist der Ablehnen-Button direkt sichtbar?</div>
+      <div class="__audit-actions">
+        <button class="__audit-btn __audit-btn-primary" onclick="window['${cb}']('direct')">Ja</button>
+        <button class="__audit-btn __audit-btn-secondary" onclick="window['${cb}']('two-step')">Nein, erst nach Zwischenschritt</button>
+        <button class="__audit-btn __audit-btn-secondary" onclick="window['${cb}']('none')">Keine Ablehnung m\u00f6glich</button>
+      </div>
+    </div>
+  `);
+}
+
 export async function showCMPMatch(page, matchedCMP) {
   const value = await showOverlayAndWait(page, (cb) => `
     <div class="__audit-card">
@@ -451,7 +487,7 @@ export async function showCMPMatch(page, matchedCMP) {
       <div class="__audit-msg">Die eingegebenen Selektoren passen zu einem bekannten CMP:</div>
       <div class="__audit-code">${escapeHTML(matchedCMP.name)} (${escapeHTML(matchedCMP.key)})</div>
       <div class="__audit-detail">Accept: ${escapeHTML(matchedCMP.accept)}</div>
-      <div class="__audit-detail">Reject: ${escapeHTML(matchedCMP.reject)}</div>
+      <div class="__audit-detail">Reject: ${escapeHTML(matchedCMP.reject || (matchedCMP.acceptOnly ? 'keine Ablehnung m\u00f6glich' : '\u2013'))}</div>
       <div class="__audit-actions">
         <button class="__audit-btn __audit-btn-success" onclick="window['${cb}']('use')">Ja, verwenden</button>
         <button class="__audit-btn __audit-btn-secondary" onclick="window['${cb}']('new')">Nein, neues CMP anlegen</button>
@@ -597,10 +633,12 @@ export async function showStatusBar(page, phase, detail = '') {
     bar.id = '__audit-statusbar';
     bar.innerHTML =
       '<div id="__audit-statusbar-spinner"></div>' +
-      '<div id="__audit-statusbar-phase">' + phase + '</div>' +
-      '<div id="__audit-statusbar-detail">' + detail + '</div>' +
+      '<div id="__audit-statusbar-phase"></div>' +
+      '<div id="__audit-statusbar-detail"></div>' +
       '<div id="__audit-statusbar-stats"></div>' +
       '<div id="__audit-statusbar-actions"></div>';
+    bar.querySelector('#__audit-statusbar-phase').textContent = phase;
+    bar.querySelector('#__audit-statusbar-detail').textContent = detail;
     document.body.appendChild(bar);
 
     // Drag handling -- analog zu den Prompt-Karten. Klicks auf Buttons/Select
@@ -1103,8 +1141,9 @@ export async function showEcomClickWait(page) {
 
 /**
  * Shows a small draggable card asking the user to manually accept/reject cookies.
- * Button is disabled for 2s settle time, then enabled. Returns a Promise that
- * resolves when the user clicks the confirm button.
+ * Buttons are disabled for 2s settle time, then enabled. For REJECT a second
+ * button states that the banner offers no way to reject.
+ * @returns {Promise<'done'|'none'>} 'none' = no reject option available
  */
 export async function showConsentCard(page, action) {
   const callbackName = nextCallbackName('consent');
@@ -1114,15 +1153,16 @@ export async function showConsentCard(page, action) {
     ? 'Bitte alle Cookies <b>akzeptieren</b>, dann best\u00e4tigen:'
     : 'Bitte alle Cookies <b>ablehnen</b>, dann best\u00e4tigen:';
   const btnLabel = isAccept ? 'Cookies akzeptiert' : 'Cookies abgelehnt';
+  const noneLabel = isAccept ? null : 'Keine Ablehnung m\u00f6glich';
 
   let resolveConsent;
   const consentPromise = new Promise((resolve) => { resolveConsent = resolve; });
 
-  await page.exposeFunction(callbackName, () => {
-    resolveConsent();
+  await page.exposeFunction(callbackName, (value) => {
+    resolveConsent(value === 'none' ? 'none' : 'done');
   });
 
-  await page.evaluate(({ title, msg, btnLabel, cbName }) => {
+  await page.evaluate(({ title, msg, btnLabel, noneLabel, cbName }) => {
     const style = document.createElement('style');
     style.id = '__audit-consent-style';
     style.textContent = `
@@ -1155,6 +1195,14 @@ export async function showConsentCard(page, action) {
       #__audit-consent-btn:hover:not(:disabled) { background: #1d4ed8 !important; }
       #__audit-consent-btn:disabled { background: #9ca3af !important; cursor: default !important; pointer-events: none !important; }
       #__audit-consent-btn.--ready { background: #2563eb !important; cursor: pointer !important; pointer-events: auto !important; }
+      #__audit-consent-none {
+        background: #fff !important; color: #374151 !important; border: 1px solid #d1d5db !important;
+        border-radius: 8px !important; padding: 8px 20px !important; margin: 8px 0 0 0 !important;
+        font-size: 13px !important; font-weight: 600 !important; cursor: pointer !important;
+        display: block !important; width: 100% !important; text-align: center !important;
+      }
+      #__audit-consent-none:hover:not(:disabled) { background: #f3f4f6 !important; }
+      #__audit-consent-none:disabled { color: #9ca3af !important; cursor: default !important; pointer-events: none !important; }
     `;
     document.head.appendChild(style);
 
@@ -1164,10 +1212,19 @@ export async function showConsentCard(page, action) {
       '<div id="__audit-consent-title">' + title + '</div>' +
       '<div id="__audit-consent-msg">' + msg + '</div>' +
       '<button id="__audit-consent-btn" disabled>Bitte warten...</button>';
+    let noneBtn = null;
+    if (noneLabel) {
+      noneBtn = document.createElement('button');
+      noneBtn.id = '__audit-consent-none';
+      noneBtn.disabled = true;
+      noneBtn.textContent = noneLabel;
+      card.appendChild(noneBtn);
+    }
     document.body.appendChild(card);
 
-    // Enable button after 2s settle time
+    // Enable buttons after 2s settle time
     setTimeout(() => {
+      if (noneBtn) noneBtn.disabled = false;
       const btn = document.getElementById('__audit-consent-btn');
       if (btn) {
         btn.disabled = false;
@@ -1182,15 +1239,23 @@ export async function showConsentCard(page, action) {
       if (!btn.classList.contains('--ready')) return;
       btn.disabled = true;
       btn.classList.remove('--ready');
-      btn.textContent = 'OK – weiter...';
+      btn.textContent = 'OK \u2013 weiter...';
       btn.style.setProperty('background', '#22c55e', 'important');
-      window[cbName]();
+      if (noneBtn) noneBtn.disabled = true;
+      window[cbName]('done');
+    });
+
+    noneBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      noneBtn.disabled = true;
+      document.getElementById('__audit-consent-btn').disabled = true;
+      window[cbName]('none');
     });
 
     // Drag handling
     let dragging = false, startX, startY, origX, origY;
     card.addEventListener('mousedown', (e) => {
-      if (e.target.id === '__audit-consent-btn') return;
+      if (e.target.closest('button')) return;
       dragging = true;
       card.classList.add('--dragging');
       const rect = card.getBoundingClientRect();
@@ -1212,7 +1277,7 @@ export async function showConsentCard(page, action) {
       dragging = false;
       card.classList.remove('--dragging');
     });
-  }, { title, msg, btnLabel, cbName: callbackName });
+  }, { title, msg, btnLabel, noneLabel, cbName: callbackName });
 
   return consentPromise;
 }

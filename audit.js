@@ -29,20 +29,19 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
-  showMessage, showConfirm,
-  showStatusBar, updateStatusBar, enableCMPSelect, showCMPOverride, removeStatusBar,
+  showStatusBar, updateStatusBar, enableCMPSelect, showCMPOverride,
   showEcomStepPrompt, showEcomClickWait,
   showConsentCard, removeConsentCard,
 } from './browser-ui.js';
 import {
-  VENDORS, getHostname, getSiteDomain, truncate,
+  getHostname, getSiteDomain, truncate,
   matchRequest, deduplicateMatches, detectSSTFromUrls, detectSSTFromStape, extractConsentModeParams,
   extractUetConsentParams,
-  STAPE_PATH_HOSTS, canonicalGoogleHost, tryDecodeStapeTransport,
   extractStapeFindings, extractStapeMatches, extractFirstPartyCollectMatches,
   extractTaggrsTransports,
   extractDataClientTransports,
 } from './lib/tracking-classify.js';
+import { rejectMode, directRejectSelector } from './lib/cmp.js';
 import { parseOpenAiRequest, isOpenAiSdkHost } from './pii-lib/openai.js';
 import {
   newServiceMap, collectServiceRecords, formatServiceTable, enhancedConversionsFrom, remarketingFrom,
@@ -361,7 +360,7 @@ async function analyzeRequestPayloads(fullRequests, cookies, siteHost, deepAnaly
  * Scan first-party JS response bodies for GTM/gtag fingerprints.
  * Skips files already identified as loaders by URL pattern.
  */
-function detectSSTFromResponseBodies(responseBodies, siteHost) {
+function detectSSTFromResponseBodies(responseBodies) {
   const results = [];
   // Ohne i-Flag und mit \b: sonst matchen Woerter wie "Tracking-Zustimmungsabfrage" (g-Z...) als ID.
   const gtmIdRe = /\bGTM-[A-Z0-9]{4,}\b/g;
@@ -1632,6 +1631,10 @@ function generateTLDR(data) {
     md += `**Microsoft UET Consent Mode:** ${uetPhases.map(([l, p]) => `${l} asc=${uetAscSummary(p)}`).join(' · ')}\n\n`;
   }
 
+  if (data.postReject.skipped) {
+    md += `**⚠ Post-Reject nicht geprueft:** Die CMP bietet keine Ablehnung an (${REJECT_SKIP_REASONS[data.postReject.skipped]})\n\n`;
+  }
+
   // Tracker overview across all phases
   const preKnown = data.preConsent.trackers.filter(t => t.vendor !== 'Sonstige Third-Party');
   const acceptKnown = data.postAccept.trackers.filter(t => t.vendor !== 'Sonstige Third-Party');
@@ -1650,7 +1653,7 @@ function generateTLDR(data) {
       const accept = acceptKnown.find(t => (t.key || t.vendor) === prodKey);
       const reject = rejectKnown.find(t => (t.key || t.vendor) === prodKey);
       const label = (pre || accept || reject).product || prodKey;
-      md += `| ${label} | ${pre ? 'ja' : '–'} | ${accept ? 'ja' : '–'} | ${reject ? 'ja' : '–'} |\n`;
+      md += `| ${label} | ${pre ? 'ja' : '–'} | ${accept ? 'ja' : '–'} | ${data.postReject.skipped ? 'nicht geprueft' : reject ? 'ja' : '–'} |\n`;
     }
     md += '\n';
   }
@@ -1662,7 +1665,7 @@ function generateTLDR(data) {
   const preCount = preOther.reduce((n, t) => n + t.hostnames.length, 0);
   const acceptCount = acceptOther.reduce((n, t) => n + t.hostnames.length, 0);
   const rejectCount = rejectOther.reduce((n, t) => n + t.hostnames.length, 0);
-  md += `**Sonstige Third-Party Domains:** Pre-Consent ${preCount}, Post-Accept +${acceptCount}, Post-Reject +${rejectCount}\n\n`;
+  md += `**Sonstige Third-Party Domains:** Pre-Consent ${preCount}, Post-Accept +${acceptCount}, Post-Reject ${data.postReject.skipped ? 'nicht geprueft' : '+' + rejectCount}\n\n`;
 
   // SST summary (merged: response-body detection + Stape transport)
   {
@@ -1750,6 +1753,57 @@ function generateTLDR(data) {
         md += '**Meta:** Kein Browser Pixel, aber _fbp Cookie – vermutlich CAPI-only\n\n';
       }
     }
+  }
+
+  return md;
+}
+
+const REJECT_SKIP_REASONS = {
+  library: 'laut CMP-Bibliothek (`acceptOnly`)',
+  manual: 'im Audit manuell bestaetigt',
+};
+
+/** Report-Abschnitt, wenn es mangels Ablehnen-Option keine Post-Reject-Messung gibt. */
+function formatRejectSkipped(data) {
+  return `**Nicht geprueft:** Die CMP bietet keine Ablehnung an (${data.cmpName}, ${REJECT_SKIP_REASONS[data.postReject.skipped]}). `
+    + 'Ein Verhalten nach Reject gibt es deshalb nicht; was ohne Einwilligung feuert, steht im Abschnitt Pre-Consent.\n\n';
+}
+
+function formatPostReject(postReject) {
+  let md = '### dataLayer (Diff)\n\n';
+  md += formatDataLayer(postReject.dataLayerDiff);
+  md += '\n';
+
+  md += '### Neue Requests\n\n';
+  md += formatTrackerSection(postReject.trackers);
+
+  if (postReject.uetConsent?.length) {
+    md += '### Microsoft UET Consent\n\n' + formatUetConsent(postReject.uetConsent) + '\n';
+  }
+
+  md += '### Cookies (Diff)\n\n';
+  md += formatCookieTable(postReject.cookiesDiff);
+  md += '\n';
+
+  md += '### localStorage (Diff)\n\n';
+  md += formatLocalStorageTable(postReject.localStorageDiff);
+  md += '\n';
+
+  md += '### Auffaelligkeiten (Tracker trotz Reject?)\n\n';
+  const uetDeniedOnly = uetRespectsReject(postReject);
+  const rejectKnownAll = postReject.trackers.filter(t => t.vendor !== 'Sonstige Third-Party');
+  const rejectTrackers = rejectKnownAll.filter(t => !(uetDeniedOnly && t.key === 'microsoft-ads'));
+  if (rejectTrackers.length > 0) {
+    md += '**WARNUNG:** Folgende bekannte Tracker wurden trotz Reject gefunden:\n\n';
+    for (const t of rejectTrackers) {
+      md += `- **${t.product || t.vendor}**: ${t.hostnames.join(', ')}\n`;
+    }
+    md += '\n';
+  } else {
+    md += '_Keine bekannten Tracker nach Reject erkannt._\n\n';
+  }
+  if (uetDeniedOnly && rejectKnownAll.length !== rejectTrackers.length) {
+    md += '**Microsoft Ads (UET):** Nach Reject nur Hits mit `asc=D` (Consent verweigert), keine UET-Cookies oder -Storage-Eintraege -- kein Verstoss.\n\n';
   }
 
   return md;
@@ -1875,42 +1929,7 @@ function generateReport(data) {
 
   // ── Post-Consent: Reject ──
   md += '## Post-Consent: Reject\n\n';
-
-  md += '### dataLayer (Diff)\n\n';
-  md += formatDataLayer(data.postReject.dataLayerDiff);
-  md += '\n';
-
-  md += '### Neue Requests\n\n';
-  md += formatTrackerSection(data.postReject.trackers);
-
-  if (data.postReject.uetConsent?.length) {
-    md += '### Microsoft UET Consent\n\n' + formatUetConsent(data.postReject.uetConsent) + '\n';
-  }
-
-  md += '### Cookies (Diff)\n\n';
-  md += formatCookieTable(data.postReject.cookiesDiff);
-  md += '\n';
-
-  md += '### localStorage (Diff)\n\n';
-  md += formatLocalStorageTable(data.postReject.localStorageDiff);
-  md += '\n';
-
-  md += '### Auffaelligkeiten (Tracker trotz Reject?)\n\n';
-  const uetDeniedOnly = uetRespectsReject(data.postReject);
-  const rejectKnownAll = data.postReject.trackers.filter(t => t.vendor !== 'Sonstige Third-Party');
-  const rejectTrackers = rejectKnownAll.filter(t => !(uetDeniedOnly && t.key === 'microsoft-ads'));
-  if (rejectTrackers.length > 0) {
-    md += '**WARNUNG:** Folgende bekannte Tracker wurden trotz Reject gefunden:\n\n';
-    for (const t of rejectTrackers) {
-      md += `- **${t.product || t.vendor}**: ${t.hostnames.join(', ')}\n`;
-    }
-    md += '\n';
-  } else {
-    md += '_Keine bekannten Tracker nach Reject erkannt._\n\n';
-  }
-  if (uetDeniedOnly && rejectKnownAll.length !== rejectTrackers.length) {
-    md += '**Microsoft Ads (UET):** Nach Reject nur Hits mit `asc=D` (Consent verweigert), keine UET-Cookies oder -Storage-Eintraege -- kein Verstoss.\n\n';
-  }
+  md += data.postReject.skipped ? formatRejectSkipped(data) : formatPostReject(data.postReject);
 
   // ── E-Commerce Pfad ──
   if (data.ecommerce && data.ecommerce.length > 0) {
@@ -2129,7 +2148,6 @@ if (isMainModule) (async () => {
   };
 
   const cmpLabel = cmp ? cmp.name : '(manuell)';
-  await showStatusBar(page1, 'Phase 1', `Pre-Consent – CMP: ${cmpLabel}`, 'Sammle Daten...');
   await updateStatusBar(page1, 'Phase 1', `Pre-Consent – CMP: ${cmpLabel}`, 'Sammle Daten...');
 
   // dataLayer
@@ -2176,7 +2194,6 @@ if (isMainModule) (async () => {
   // SST detection from pre-consent requests
   const preSSTUrls = detectSSTFromUrls(preRequestUrls, siteHost);
   const preResponseBodies = await getPreResponseBodies();
-  const preSSTBodies = detectSSTFromResponseBodies(preResponseBodies, siteHost);
 
   // Deep Analysis: Phase 1
   if (!noPayloadAnalysis) {
@@ -2271,7 +2288,7 @@ if (isMainModule) (async () => {
   // Response body analysis for custom loaders
   const postAcceptResponseBodies = await getPostAcceptResponseBodies();
   const allResponseBodies = [...preResponseBodies, ...postAcceptResponseBodies];
-  const sstBodies = detectSSTFromResponseBodies(allResponseBodies, siteHost);
+  const sstBodies = detectSSTFromResponseBodies(allResponseBodies);
   reportData.sst.customLoaders = sstBodies;
 
   if (hasSSTDetected(reportData.sst)) {
@@ -2520,122 +2537,140 @@ if (isMainModule) (async () => {
 
   // ── Phase 4: Post-Reject (completely fresh browser) ─────────────────────────
 
-  console.log('\nPhase 4: Post-Reject (neuer Browser)...');
+  console.log('\nPhase 4: Post-Reject...');
 
-  const browser2 = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
-  const context2 = await browser2.newContext({ viewport: null });
-  if (presetCookies.length) await context2.addCookies(presetCookies.map(c => ({ ...c, url })));
-  const page2 = await context2.newPage();
-
-  // Pre-consent baseline in fresh browser
-  const getRejectPreRequests = setupRequestCollector(page2, 'reject-pre');
-  harCollectors.push(getRejectPreRequests);
+  const rejectBy = manualOverride ? 'manual' : rejectMode(cmp);
+  // Grund, warum es keine Post-Reject-Messung gibt: 'library' (acceptOnly) oder 'manual' (in der Consent-Card bestaetigt)
+  let rejectSkipped = rejectBy === 'none' ? 'library' : null;
   let getCSPViolations2 = () => [];
-  if (!noPayloadAnalysis) {
-    getCSPViolations2 = await setupCSPViolationCollector(page2);
-  }
 
-  try {
-    await page2.goto(url, { waitUntil: 'networkidle', timeout: 20000 });
-  } catch {
-    console.log('  networkidle Timeout, fahre fort...');
-  }
-  await showStatusBar(page2, 'Phase 4', 'Post-Reject – Neuer Browser, sammle Baseline...');
-  await waitForSettle(page2, 3000);
-
-  const rejectPreDataLayer = await collectDataLayer(page2);
-  const rejectPreCookies = await collectCookies(context2);
-  const rejectPreLocalStorage = await collectLocalStorage(page2);
-
-  // Consume pre-consent requests so they don't bleed into post-reject
-  getRejectPreRequests();
-
-  // Set up fresh collector for post-reject
-  const getRejectPostRequests = setupRequestCollector(page2, 'post-reject');
-  harCollectors.push(getRejectPostRequests);
-
-  // Click reject – auto-click if CMP known (and not overridden), otherwise manual consent card
-  let rejectClicked = false;
-
-  if (cmp && !manualOverride) {
-    // Scroll-Retry: CMP-Banner muss sichtbar sein vor Reject-Klick
-    const rejectFirstSelector = (cmp.rejectSteps && cmp.rejectSteps.length >= 1) ? cmp.rejectSteps[0] : cmp.reject;
-    try {
-      await page2.locator(rejectFirstSelector).first().waitFor({ state: 'visible', timeout: 3000 });
-    } catch {
-      console.log('  CMP-Banner nicht sichtbar, versuche Scroll...');
-      await page2.evaluate(() => window.scrollBy(0, 400));
-      await page2.waitForTimeout(2000);
+  if (rejectSkipped) {
+    console.log(`  ${cmp.name} bietet laut CMP-Bibliothek keine Ablehnung – uebersprungen`);
+  } else {
+    if (cmp && rejectBy === 'manual' && !manualOverride) {
+      console.log(`  Kein eindeutiger Reject-Selektor fuer ${cmp.name} – manueller Modus`);
     }
 
-    // Versuch 1: Direkter Reject-Button
-    await updateStatusBar(page2, 'Phase 4', 'Post-Reject – klicke Reject...', '');
-    try {
-      const rejectLocator = page2.locator(cmp.reject).first();
-      await rejectLocator.click({ timeout: 5000 });
-      rejectClicked = true;
-      console.log('  Reject-Button geklickt');
-      await updateStatusBar(page2, 'Phase 4', 'Post-Reject – Reject geklickt, sammle Daten...', '');
-    } catch {
-      // Reject-Button nicht direkt gefunden
+    const browser2 = await chromium.launch({ headless: false, args: ['--disable-blink-features=AutomationControlled'] });
+    const context2 = await browser2.newContext({ viewport: null });
+    if (presetCookies.length) await context2.addCookies(presetCookies.map(c => ({ ...c, url })));
+    const page2 = await context2.newPage();
+
+    // Pre-consent baseline in fresh browser
+    const getRejectPreRequests = setupRequestCollector(page2, 'reject-pre');
+    harCollectors.push(getRejectPreRequests);
+    if (!noPayloadAnalysis) {
+      getCSPViolations2 = await setupCSPViolationCollector(page2);
     }
 
-    // Versuch 2: Two-Step Fallback (rejectSteps)
-    if (!rejectClicked && cmp.rejectSteps && cmp.rejectSteps.length === 2) {
+    try {
+      await page2.goto(url, { waitUntil: 'networkidle', timeout: 20000 });
+    } catch {
+      console.log('  networkidle Timeout, fahre fort...');
+    }
+    await showStatusBar(page2, 'Phase 4', 'Post-Reject – Neuer Browser, sammle Baseline...');
+    await waitForSettle(page2, 3000);
+
+    const rejectPreDataLayer = await collectDataLayer(page2);
+    const rejectPreCookies = await collectCookies(context2);
+    const rejectPreLocalStorage = await collectLocalStorage(page2);
+
+    // Set up fresh collector for post-reject
+    const getRejectPostRequests = setupRequestCollector(page2, 'post-reject');
+    harCollectors.push(getRejectPostRequests);
+
+    // Click reject – auto-click if CMP known (and not overridden), otherwise manual consent card
+    let rejectClicked = false;
+
+    if (rejectBy === 'auto') {
+      // Scroll-Retry: CMP-Banner muss sichtbar sein vor Reject-Klick
+      const directSelector = directRejectSelector(cmp);
+      const rejectFirstSelector = cmp.rejectSteps?.[0] || directSelector;
       try {
-        console.log('  Reject nicht direkt gefunden, versuche Two-Step...');
-        await page2.locator(cmp.rejectSteps[0]).first().click({ timeout: 5000 });
-        console.log(`  Step 1 geklickt (${cmp.rejectSteps[0]})`);
+        await page2.locator(rejectFirstSelector).first().waitFor({ state: 'visible', timeout: 3000 });
+      } catch {
+        console.log('  CMP-Banner nicht sichtbar, versuche Scroll...');
+        await page2.evaluate(() => window.scrollBy(0, 400));
         await page2.waitForTimeout(2000);
-        await page2.locator(cmp.rejectSteps[1]).first().click({ timeout: 5000 });
-        rejectClicked = true;
-        console.log(`  Step 2 geklickt (${cmp.rejectSteps[1]})`);
-      } catch (err) {
-        console.error(`  FEHLER: Two-Step Reject fehlgeschlagen: ${err.message}`);
+      }
+
+      // Versuch 1: Direkter Reject-Button
+      await updateStatusBar(page2, 'Phase 4', 'Post-Reject – klicke Reject...', '');
+      if (directSelector) {
+        try {
+          await page2.locator(directSelector).first().click({ timeout: 5000 });
+          rejectClicked = true;
+          console.log('  Reject-Button geklickt');
+          await updateStatusBar(page2, 'Phase 4', 'Post-Reject – Reject geklickt, sammle Daten...', '');
+        } catch {
+          // Reject-Button nicht direkt gefunden
+        }
+      }
+
+      // Versuch 2: Two-Step Fallback (rejectSteps)
+      if (!rejectClicked && cmp.rejectSteps && cmp.rejectSteps.length === 2) {
+        try {
+          console.log('  Reject nicht direkt gefunden, versuche Two-Step...');
+          await page2.locator(cmp.rejectSteps[0]).first().click({ timeout: 5000 });
+          console.log(`  Step 1 geklickt (${cmp.rejectSteps[0]})`);
+          await page2.waitForTimeout(2000);
+          await page2.locator(cmp.rejectSteps[1]).first().click({ timeout: 5000 });
+          rejectClicked = true;
+          console.log(`  Step 2 geklickt (${cmp.rejectSteps[1]})`);
+        } catch (err) {
+          console.error(`  FEHLER: Two-Step Reject fehlgeschlagen: ${err.message}`);
+        }
       }
     }
+
+    if (!rejectClicked) {
+      console.log('  Reject manuell – zeige Consent-Card...');
+      await updateStatusBar(page2, 'Phase 4', 'Warte auf manuellen Reject...', '');
+      const answer = await showConsentCard(page2, 'REJECT');
+      await removeConsentCard(page2);
+      if (answer === 'none') {
+        rejectSkipped = 'manual';
+        console.log('  Keine Ablehnung moeglich (manuell bestaetigt) – Post-Reject wird nicht ausgewertet');
+      } else {
+        console.log('  Reject manuell bestaetigt');
+      }
+    }
+
+    if (!rejectSkipped) {
+      await waitForSettle(page2, 3000);
+
+      // Post-Reject-Zustand einsammeln (identische Sammel-Logik wie Post-Accept).
+      const postReject = await collectPostConsentState(
+        page2, context2, siteHost, getRejectPostRequests,
+        { dataLayer: rejectPreDataLayer, cookies: rejectPreCookies, localStorage: rejectPreLocalStorage },
+        noPayloadAnalysis,
+      );
+      reportData.postReject = {
+        dataLayerDiff: postReject.dataLayerDiff,
+        trackers: postReject.trackers,
+        uetConsent: extractUetConsentParams(postReject.requestUrls),
+        cookiesDiff: postReject.cookiesDiff,
+        localStorageDiff: postReject.localStorageDiff,
+      };
+
+      // Deep Analysis: Phase 4
+      if (!noPayloadAnalysis) {
+        const rejectFullRequests = getRejectPostRequests.full();
+        await analyzeRequestPayloads(rejectFullRequests, postReject.cookies, siteHost, reportData.deepAnalysis);
+      }
+
+      await updateStatusBar(page2, 'Phase 5', 'Fertig – Report wird generiert...', `DL: +${postReject.dataLayerDiff.length} | 3P: +${postReject.classified.length}`);
+    }
+
+    await browser2.close();
+    console.log('  Browser 2 geschlossen.');
   }
 
-  if (!rejectClicked) {
-    console.log('  Reject manuell – zeige Consent-Card...');
-    await updateStatusBar(page2, 'Phase 4', 'Warte auf manuellen Reject...', '');
-    await showConsentCard(page2, 'REJECT');
-    await removeConsentCard(page2);
-    rejectClicked = true;
-    console.log('  Reject manuell bestaetigt');
+  if (rejectSkipped) {
+    reportData.postReject = {
+      skipped: rejectSkipped, dataLayerDiff: [], trackers: [], uetConsent: [], cookiesDiff: [], localStorageDiff: {},
+    };
   }
-
-  await waitForSettle(page2, 3000);
-
-  // Post-Reject-Zustand einsammeln (identische Sammel-Logik wie Post-Accept).
-  const postReject = await collectPostConsentState(
-    page2, context2, siteHost, getRejectPostRequests,
-    { dataLayer: rejectPreDataLayer, cookies: rejectPreCookies, localStorage: rejectPreLocalStorage },
-    noPayloadAnalysis,
-  );
-  const rejectDataLayerDiff = postReject.dataLayerDiff;
-  const rejectPostTrackers = postReject.trackers;
-  const rejectPostCookies = postReject.cookies;
-  const rejectCookiesDiff = postReject.cookiesDiff;
-  const rejectLocalStorageDiff = postReject.localStorageDiff;
-
-  reportData.postReject = {
-    dataLayerDiff: rejectDataLayerDiff,
-    trackers: rejectPostTrackers,
-    uetConsent: extractUetConsentParams(postReject.requestUrls),
-    cookiesDiff: rejectCookiesDiff,
-    localStorageDiff: rejectLocalStorageDiff,
-  };
-
-  // Deep Analysis: Phase 4
-  if (!noPayloadAnalysis) {
-    const rejectFullRequests = getRejectPostRequests.full();
-    await analyzeRequestPayloads(rejectFullRequests, rejectPostCookies, siteHost, reportData.deepAnalysis);
-  }
-
-  await updateStatusBar(page2, 'Phase 5', 'Fertig – Report wird generiert...', `DL: +${rejectDataLayerDiff.length} | 3P: +${postReject.classified.length}`);
-  await browser2.close();
-  console.log('  Browser 2 geschlossen.');
 
   // ── CSP Violation Merge ────────────────────────────────────────────────────
   if (!noPayloadAnalysis) {
