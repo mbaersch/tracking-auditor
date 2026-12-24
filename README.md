@@ -44,7 +44,7 @@ cmp-library.json  Datenbank bekannter CMP-Selektoren (accept/reject, ~123 CMPs)
 tracking-vendors.json  Datenbank bekannter Tracking-Produkte (Scripts, Endpoints, Domains)
 test/             Tests (node --test) mit Report-Baselines, Browser-Test unter test/browser/
 test-pages/       Testseiten mit statischem Server (z.B. CSP-Testseite)
-lib/              Gemeinsame Module: Overlay-Technik, Request-Collector, Klassifizierung, Consent Mode, HAR-Export
+lib/              Gemeinsame Module: Overlay-Technik, Request-Collector, Klassifizierung, Consent Mode, HAR-Export, Schwaerzung
 reports/          Ablageort fuer generierte Reports (lokal, nicht im Repo)
 ```
 
@@ -118,12 +118,12 @@ Im interaktiven Modus navigierst du selbst durch den Shop. Eine schwebende Card 
 | Parameter | Pflicht | Beschreibung |
 |-----------|---------|-------------|
 | `--url` | ja | Startseite URL |
-| `--project` | ja | Projektname, bestimmt Report-Pfad |
+| `--project` | ja | Projektname, bestimmt Report-Pfad (Ordner unter `reports/`) |
 | `--cmp` | nein | CMP-Name, ueberspringt Auto-Erkennung |
 | `--disable-sw` | nein | Service Worker deregistrieren |
 | `--ecom` | nein | Interaktiver E-Commerce-Modus (manuell navigieren) |
 | `--no-payload-analysis` | nein | Deep Analysis deaktivieren (CSP-Violations, Payload-Analyse, Stape-Decode) |
-| `--har` | nein | HAR-Datei mit allen Requests exportieren (neben dem Report) |
+| `--har` | nein | HAR-Datei mit allen Requests exportieren (neben dem Report, [geschwaerzt](#datenschutz-und-sicherheit)) |
 | `--cookie` | nein | `name=value`, vor dem ersten Aufruf gesetzt (mehrfach möglich), z. B. ein Freischalt-Cookie für das Tracking |
 | `--category` | nein | Kategorie-URL (aktiviert automatischen E-Commerce-Pfad) |
 | `--product` | nein | Produkt-URL |
@@ -280,7 +280,7 @@ node flow-delta.js \
 | `flow-recorder.js` | `--url` / `--project` / `--label` | ja | Live-Aufnahme statt HAR (Phasen-Overlay im Browser) |
 | | `--headless` | nein | Ohne sichtbaren Browser (Default: sichtbar) |
 
-**Ausgabe je Lauf:** `flow-<host>-<label>-<ts>-snapshot.json` (delta-freundliche Analyse, dauerhafte Grundlage fuer `flow-delta.js`), ein `-report.md` (Einzelreport) und das HAR. Der Delta-Report hebt neue/entfallene Tracker, **PII-Aenderungen pro Vendor**, Consent-Signale (`gcs`-Verteilung, G100-Pings) sowie Container-/Server-Side-Wechsel hervor.
+**Ausgabe je Lauf:** `flow-<host>-<label>-<ts>-snapshot.json` (delta-freundliche Analyse, dauerhafte Grundlage fuer `flow-delta.js`), ein `-report.md` (Einzelreport) und das [geschwaerzte](#datenschutz-und-sicherheit) HAR. Der Delta-Report hebt neue/entfallene Tracker, **PII-Aenderungen pro Vendor**, Consent-Signale (`gcs`-Verteilung, G100-Pings) sowie Container-/Server-Side-Wechsel hervor.
 
 **Zur Consent-Einordnung:** Ein Request-Snapshot kann Basic vs. Advanced Consent Mode **nicht** sicher bestimmen -- das ist eine zeitliche Frage (feuern Pings vor der Consent-Interaktion?). Die Reports melden daher nur Fakten (`gcs`-Werte, Zahl der G100-Pings), kein Verdict. Fuer eine echte Basic/Advanced-Beurteilung den Flow ab Erstaufruf inkl. Consent-Interaktion aufnehmen (z.B. mit `flow-recorder.js`).
 
@@ -380,8 +380,8 @@ Bei jedem Push und Pull Request laufen in GitHub Actions (`.github/workflows/tes
 
 | Job | Befehl | Was geprueft wird |
 |---|---|---|
-| `tests` | `npm test` | Klassifizierung, Tunnel-, CSP- und Consent-Auswertung, Regeln fuer `cmp-library.json`, dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Ohne Browser. |
-| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Phasen-Grenze am Klick, Ladefehler, Flow-Recorder. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
+| `tests` | `npm test` | Klassifizierung, Tunnel-, CSP- und Consent-Auswertung, Regeln fuer `cmp-library.json`, dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Dazu Schwaerzung und Maskierung. Ohne Browser. |
+| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Phasen-Grenze am Klick, Ladefehler, Flow-Recorder, Report und HAR ohne Geheimnisse. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
 | `abgleich` | siehe [abgleich/README.md](abgleich/README.md) | Dienst-Erkennung gegen Extension, EC Data Validator und Stage in a Box |
 
 Aendert sich ein Report gewollt, die Baselines mit `npm run test:baseline` neu schreiben und den Diff unter `test/baselines/` pruefen, bevor er committet wird. Eine Aenderung an den Referenz-Requests des Abgleichs veraendert auch die Baselines.
@@ -392,10 +392,36 @@ Die Testseiten lassen sich lokal mit `node test-pages/server.mjs` (Port 4174) au
 
 - Der Browser laeuft immer sichtbar (`headless: false`)
 - Der Reject-Durchlauf nutzt einen komplett separaten Browser-Prozess
+- Chromium startet mit Sandbox. Als root und in Containern ohne unprivilegierte Namespaces ist sie nicht verfuegbar, dann warnt das Script und startet ohne. Unbekannte Seiten besser nicht als root pruefen
 - Service Worker koennen dazu fuehren, dass Requests nicht erfasst werden (gtag nutzt SW wenn verfuegbar). Mit `--disable-sw` werden die der Seite deregistriert. Unter **Hinweise** nennt der Report auch Service Worker, die erst nach dem Consent oder aus einem iframe geladen wurden (z.B. vom Google-Tag)
 - Auf Windows mit Git Bash werden relative URL-Pfade (z.B. `/kategorie/`) manchmal zu lokalen Pfaden umgeschrieben. Das Script erkennt und korrigiert das automatisch, alternativ volle URLs verwenden oder `MSYS_NO_PATHCONV=1` setzen
 
+## Datenschutz und Sicherheit
+
+Reports und HAR-Dateien werden oft weitergegeben. Zugangsdaten und Klartext werden deshalb vor dem Schreiben durch `REDACTED` ersetzt, E-Mail-Adressen durch `redacted@example.invalid`. Ausgewertet wird immer das Original, an den Befunden aendert sich nichts.
+
+| Was | Behandlung |
+|-----|------------|
+| Zugangsdaten in URLs (`user:passwort@`), Header wie `Authorization`, Parameter und Felder wie `token`, `password`, `api_key`, `gtm_auth`, JWTs | geschwaerzt |
+| Cookies | Werte geschwaerzt bei `httpOnly`, Session- und Token-Namen sowie `--cookie`; in Headern immer. Tracking-Cookies wie `_ga` bleiben im Report lesbar |
+| E-Mail, Telefon, Vor-/Nachname, Strasse, Geburtsdatum, IBAN im Klartext | geschwaerzt, der Feldname bleibt. Gehashte Werte bleiben erhalten |
+| Antwort-Inhalte im HAR | entfallen |
+
+Ein geschwaerztes HAR laesst sich mit `flow-analyze.js` erneut auswerten: Das Feld bleibt als Klartext-Versand erkennbar. `flow-analyze.js` legt eine geschwaerzte Kopie des uebergebenen HAR ab, **das Original aus den DevTools bleibt unveraendert** und sollte nicht weitergegeben werden.
+
+**Grenzen:** Erkannt wird anhand von Feldnamen und Mustern. In kodierten Payloads (z.B. Base64 beim Stape-Loader, gzip) und in ungewoehnlich benannten Feldern kann Klartext stehen bleiben, ebenso pseudonyme IDs (`cid`, `_fbp`). Vor der Weitergabe deshalb pruefen.
+
+Inhalte der Website sind im Report maskiert (kein HTML, keine eingeschleusten Bilder oder Linktexte, keine zerlegten Tabellen) und begrenzt: dataLayer 20.000 Zeichen je Eintrag und 200.000 je Abschnitt, localStorage 200 Zeilen, Request-Bodies im HAR 1 MB. Kuerzungen sind vermerkt. `--project` muss unter `reports/` liegen, Unterordner sind erlaubt.
+
 ## Changelog
+
+### 2026-12-24 -- Datenschutz und Sicherheit
+- **Schwaerzung:** Reports, HAR-Dateien und Konsolenausgaben enthalten keine Zugangsdaten und keine erkannten Klartext-Nutzerdaten mehr, siehe [Datenschutz und Sicherheit](#datenschutz-und-sicherheit). Aeltere Reports und HARs koennen solche Daten noch enthalten.
+- **HAR des Flow-Recorders:** Hat jetzt dasselbe Format wie bei Audit und Vergleich, ohne Antwort-Inhalte und Cookies, dafuer mit der Phase je Request. `flow-analyze.js` uebernimmt diese Phasen.
+- **Maskierung:** Texte der Website koennen Tabellen und Codebloecke im Report nicht mehr zerlegen.
+- **dataLayer:** Eintraege mit Zirkelbezuegen oder `null` brachen den Audit ab oder fehlten; DOM-Elemente und sehr grosse Eintraege werden gekuerzt. Die Tabelle zum E-Commerce-Pfad nennt auch Events aus `gtag('event', …)`.
+- **Chromium-Sandbox** ist aktiv, wo das System sie zulaesst.
+- `--project` kann nicht mehr aus `reports/` herausfuehren.
 
 ### 2026-12-24 -- Dialoge und Status Bar
 - **Keine Haenger mehr:** Karten und Dialoge erscheinen nach dem Neuladen der Seite wieder (viele CMPs laden nach der Wahl neu). Wird das Fenster geschlossen, endet das Script mit einer Meldung statt endlos zu warten.

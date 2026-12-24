@@ -24,6 +24,7 @@ import {
   showTextInput, showConfirm, showCMPMatch, showCMPNameInput, showRejectChoice, showShadowDomHint, waitForClick,
 } from './browser-ui.js';
 import { errorText } from './lib/overlay.js';
+import { redactText } from './lib/redact.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const LIBRARY_PATH = resolve(__dirname, 'cmp-library.json');
@@ -393,7 +394,7 @@ function findLibraryMatches(lib, acceptSelector, rejectSelector) {
   console.log(`\n═══════════════════════════════════════`);
   console.log(` CMP Learn Mode`);
   if (cmpName) console.log(` CMP  : ${cmpName}`);
-  console.log(` URL  : ${url}`);
+  console.log(` URL  : ${redactText(url)}`);
   if (twoStepReject) console.log(` Mode : Two-Step Reject`);
   console.log(` UI   : ${useTerminal ? 'Terminal' : 'Browser-Overlay'}`);
   console.log(`═══════════════════════════════════════`);

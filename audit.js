@@ -25,7 +25,7 @@
  */
 
 import { chromium } from './lib/playwright.js';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -40,6 +40,10 @@ import { createCollector } from './lib/collector.js';
 import { consentTransition, fullyGranted, withGcs } from './lib/consent-mode.js';
 import { buildHAR } from './lib/har.js';
 import { openPage } from './lib/page-load.js';
+import { withSafeCopy } from './lib/page-data.js';
+import { reportDirFor } from './lib/report-dir.js';
+import { redactCookie, redactText, redactValue, REDACTED } from './lib/redact.js';
+import { inline, inlineAll, codeBlock } from './lib/markdown.js';
 import { errorText } from './lib/overlay.js';
 import { blockedByCSP, blockedTrackers } from './lib/csp.js';
 import { parseOpenAiRequest, isOpenAiSdkHost } from './pii-lib/openai.js';
@@ -125,7 +129,7 @@ function resolveUrl(base, relative) {
     const baseOrigin = new URL(base).origin;
     // Safety: resolved URL must share the same origin as the base URL
     if (resolved.origin !== baseOrigin) {
-      console.warn(`  WARNUNG: "${relative}" löst zu fremdem Host auf: ${resolved.href}`);
+      console.warn(`  WARNUNG: "${relative}" löst zu fremdem Host auf: ${redactText(resolved.href)}`);
       console.warn(`  → Erzwinge Basis-Origin: ${baseOrigin}`);
       // Re-attach the path to the correct origin
       return new URL(resolved.pathname + resolved.search + resolved.hash, baseOrigin).href;
@@ -556,7 +560,7 @@ function analyzeEcommerceProducts(ecomSteps) {
 
   if (pdpStep && pdpStep.products.length > 0) {
     const singleProduct = pdpStep.products.find(p =>
-      p.event && singleProductEvents.some(e => p.event.toLowerCase() === e.toLowerCase())
+      typeof p.event === 'string' && singleProductEvents.some(e => p.event.toLowerCase() === e.toLowerCase())
     );
     focusProduct = singleProduct ? singleProduct.normalized : pdpStep.products[0].normalized;
   }
@@ -613,14 +617,14 @@ function analyzeEcommerceProducts(ecomSteps) {
 }
 
 /**
- * Collect cookies from a browser context.
+ * Collect cookies from a browser context. Werte aus --cookie sind Freischalt-Geheimnisse.
  */
 async function collectCookies(context) {
   const cookies = await context.cookies();
   return cookies.map(c => ({
     name: c.name,
     domain: c.domain,
-    value: truncate(c.value),
+    value: presetCookies.some(p => p.name === c.name) ? REDACTED : truncate(redactCookie(c)),
     httpOnly: c.httpOnly,
     secure: c.secure,
     sameSite: c.sameSite,
@@ -636,7 +640,7 @@ async function collectLocalStorage(page) {
       const items = {};
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        items[key] = localStorage.getItem(key);
+        items[key] = localStorage.getItem(key).slice(0, 2000);
       }
       return items;
     });
@@ -667,11 +671,13 @@ function diffLocalStorage(before, after) {
 }
 
 /**
- * Collect dataLayer snapshot from page.
+ * Collect dataLayer snapshot from page (at most 5000 entries).
  */
 async function collectDataLayer(page) {
   try {
-    return await page.evaluate(() => window.dataLayer || []);
+    return await page.evaluate(withSafeCopy(
+      (safeCopy) => Array.from(window.dataLayer || []).slice(0, 5000).map(e => safeCopy(e) ?? null),
+    ));
   } catch {
     return [];
   }
@@ -940,30 +946,41 @@ function formatCookieTable(cookies) {
   let md = '| Name | Domain | Value | httpOnly | secure | sameSite |\n';
   md += '|------|--------|-------|----------|--------|----------|\n';
   for (const c of cookies) {
-    md += `| ${c.name} | ${c.domain} | \`${truncate(c.value, 60)}\` | ${c.httpOnly} | ${c.secure} | ${c.sameSite} |\n`;
+    md += `| ${inline(c.name, 200)} | ${inline(c.domain)} | \`${inline(redactCookie(c), 60)}\` | ${c.httpOnly} | ${c.secure} | ${c.sameSite} |\n`;
   }
   return md;
 }
+
+const MAX_STORAGE_ROWS = 200;
+const MAX_ENTRY_CHARS = 20000;
+const MAX_DATALAYER_CHARS = 200000;
 
 function formatLocalStorageTable(ls) {
   const entries = Object.entries(ls);
   if (!entries.length) return '_Kein localStorage._\n';
   let md = '| Key | Value |\n';
   md += '|-----|-------|\n';
-  for (const [key, val] of entries) {
-    md += `| ${key} | \`${truncate(val, 60)}\` |\n`;
+  for (const [key, val] of entries.slice(0, MAX_STORAGE_ROWS)) {
+    md += `| ${inline(key, 200)} | \`${inline(redactValue(key, val), 60)}\` |\n`;
   }
+  if (entries.length > MAX_STORAGE_ROWS) md += `\n_${entries.length - MAX_STORAGE_ROWS} weitere Eintraege nicht dargestellt._\n`;
   return md;
 }
 
 function formatDataLayer(dl) {
   if (!dl.length) return '_dataLayer leer oder nicht vorhanden._\n';
-  let md = '```json\n';
+  const lines = [];
+  let size = 0;
   for (const entry of dl) {
-    md += JSON.stringify(entry, null, 2) + '\n';
+    const text = redactText(JSON.stringify(entry, null, 2) ?? 'null');
+    const shown = text.length > MAX_ENTRY_CHARS
+      ? `${text.slice(0, MAX_ENTRY_CHARS)}\n... (Eintrag gekuerzt, ${text.length} Zeichen)` : text;
+    if (size + shown.length > MAX_DATALAYER_CHARS) break;
+    size += shown.length;
+    lines.push(shown);
   }
-  md += '```\n';
-  return md;
+  const rest = dl.length - lines.length;
+  return codeBlock(lines.join('\n'), 'json') + (rest ? `\n_${rest} weitere Eintraege nicht dargestellt._\n` : '');
 }
 
 function formatTrackerSection(deduped) {
@@ -1662,7 +1679,11 @@ function formatPostReject(postReject) {
   return md;
 }
 
-function generateReport(data) {
+/** Rohdaten der Seite; ihre Formatter maskieren selbst, alles andere maskiert generateReport(). */
+const RAW_PAGE_DATA = new Set(['dataLayer', 'dataLayerDiff', 'cookies', 'cookiesDiff', 'localStorage', 'localStorageDiff']);
+
+function generateReport(rawData) {
+  const data = inlineAll(rawData, RAW_PAGE_DATA);
   let md = '';
 
   md += `# Tagging Audit: ${data.project}\n\n`;
@@ -1800,14 +1821,15 @@ function generateReport(data) {
     md += '|---------|-----------------|-------------------|---------------|\n';
     for (const step of data.ecommerce) {
       const dlEvents = step.dataLayerDiff
-        .filter(e => e.event)
-        .map(e => e.event)
+        .map(dataLayerEventName)
+        .filter(Boolean)
+        .map(e => inline(e, 200))
         .join(', ') || '-';
       const trackingReqs = step.trackers
         .filter(t => t.vendor !== 'Sonstige Third-Party')
         .map(t => `${t.product || t.vendor} (${t.hostnames.join(', ')})`)
         .join(', ') || '-';
-      const newCookies = step.cookiesDiff.map(c => c.name).join(', ') || '-';
+      const newCookies = step.cookiesDiff.map(c => inline(c.name, 200)).join(', ') || '-';
       md += `| ${step.name}${step.problem ? ' ⚠️' : ''} | ${dlEvents} | ${trackingReqs} | ${newCookies} |\n`;
     }
     md += '\n';
@@ -1894,7 +1916,7 @@ if (isMainModule) (async () => {
   console.log(`\n=======================================`);
   console.log(` Tagging Audit`);
   console.log(` Project : ${project}`);
-  console.log(` URL     : ${url}`);
+  console.log(` URL     : ${redactText(url)}`);
   if (cmpFlag) console.log(` CMP     : ${cmpFlag}`);
   if (categoryUrl) console.log(` E-Commerce Pfad aktiv`);
   if (ecomInteractive) console.log(` E-Commerce Pfad interaktiv`);
@@ -1903,6 +1925,7 @@ if (isMainModule) (async () => {
   if (exportHAR) console.log(` HAR-Export: aktiviert`);
   console.log(`=======================================\n`);
 
+  const reportDir = reportDirFor(project);
   const library = loadLibrary();
   const siteHost = url;
 
@@ -1938,7 +1961,7 @@ if (isMainModule) (async () => {
 
   // Requests neuer Tabs erfasst der Collector am Context; hier nur das Log.
   context1.on('page', (newPage) => {
-    console.log(`  Neuer Tab geoeffnet (${newPage.url() || 'wird geladen...'})`);
+    console.log(`  Neuer Tab geoeffnet (${redactText(newPage.url()) || 'wird geladen...'})`);
   });
 
   const getResponseBodies = setupResponseBodyCollector(page1, siteHost);
@@ -1949,7 +1972,7 @@ if (isMainModule) (async () => {
 
   const load1 = await openPage(page1, url);
   if (load1.error) {
-    console.error(`\nFEHLER: ${url} konnte nicht geladen werden: ${load1.error}`);
+    console.error(`\nFEHLER: ${redactText(`${url} konnte nicht geladen werden: ${load1.error}`)}`);
     await browser1.close();
     process.exitCode = 1;
     return;
@@ -2180,7 +2203,7 @@ if (isMainModule) (async () => {
             break;
           }
           if (prepPage !== page1) {
-            console.log(`  Neuer Tab erkannt, Tracking wechselt zu: ${prepPage.url()}`);
+            console.log(`  Neuer Tab erkannt, Tracking wechselt zu: ${redactText(prepPage.url())}`);
             await moveStatusBar(page1, prepPage);
             page1 = prepPage;
           }
@@ -2198,18 +2221,20 @@ if (isMainModule) (async () => {
               try { dlCapture.push(JSON.parse(json)); } catch { /* */ }
             });
           } catch { /* */ }
-          await page1.evaluate((cbName) => {
+          // Das Binding gilt auch fuer spaetere Dokumente und iframes, dort braucht es niemand.
+          await page1.addInitScript((cbName) => { delete window[cbName]; }, dlCapCbName);
+          await page1.evaluate(withSafeCopy((safeCopy, cbName) => {
             const report = window[cbName];
             delete window[cbName];
             if (!window.dataLayer) return;
             const origPush = window.dataLayer.push.bind(window.dataLayer);
             window.dataLayer.push = function(...args) {
               for (const a of args) {
-                try { report(JSON.stringify(a)); } catch { /* nicht serialisierbar */ }
+                try { report(JSON.stringify(safeCopy(a) ?? null)); } catch { /* Seite wird gerade verlassen */ }
               }
               return origPush(...args);
             };
-          }, dlCapCbName);
+          }, dlCapCbName));
 
           // Phase B: Nächster Klick auf der Seite = ATC (automatische Erkennung)
           const clickResult = await showEcomClickWait(page1, collector1.nextClick());
@@ -2225,7 +2250,7 @@ if (isMainModule) (async () => {
 
           // Daten sammeln
           const navigated = page1.url() !== urlBeforeClick;
-          if (navigated) console.log(`    Navigation erkannt: ${urlBeforeClick} → ${page1.url()}`);
+          if (navigated) console.log(`    Navigation erkannt: ${redactText(`${urlBeforeClick} → ${page1.url()}`)}`);
 
           const dlAfterSettle = await collectDataLayer(page1);
           // Bei Navigation: DL-Events von der alten Seite (monkey-patch) + neue Seite komplett
@@ -2271,7 +2296,7 @@ if (isMainModule) (async () => {
             break;
           }
           if (navPage !== page1) {
-            console.log(`  Neuer Tab erkannt, Tracking wechselt zu: ${navPage.url()}`);
+            console.log(`  Neuer Tab erkannt, Tracking wechselt zu: ${redactText(navPage.url())}`);
             await moveStatusBar(page1, navPage);
             page1 = navPage;
           }
@@ -2319,7 +2344,7 @@ if (isMainModule) (async () => {
         let problem = null;
 
         if (step.type === 'navigate') {
-          console.log(`    → ${step.value}`);
+          console.log(`    → ${redactText(step.value)}`);
           problem = loadProblem(await openPage(page1, step.value));
           if (problem) console.error(`    FEHLER: Seite nicht geladen: ${problem}`);
         } else if (step.type === 'click') {
@@ -2579,13 +2604,8 @@ if (isMainModule) (async () => {
   const time = now.toTimeString().slice(0, 5).replace(':', '');
   const timestamp = `${date}-${time}`;
   reportData.timestamp = `${date} ${now.toTimeString().slice(0, 5)}`;
-  const reportDir = resolve(__dirname, 'reports', project);
   const hostSlug = (getHostname(url) || 'unknown').replace(/\./g, '_');
   const reportFile = resolve(reportDir, `audit-${hostSlug}-${timestamp}.md`);
-
-  if (!existsSync(reportDir)) {
-    mkdirSync(reportDir, { recursive: true });
-  }
 
   const markdown = generateReport(reportData);
   writeFileSync(reportFile, markdown, 'utf-8');

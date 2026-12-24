@@ -33,17 +33,17 @@ import { createCollector } from './lib/collector.js';
 import { openPage } from './lib/page-load.js';
 import { AuditAborted, errorText } from './lib/overlay.js';
 import { openPhaseCard } from './browser-ui.js';
-import { writeFileSync, existsSync, mkdirSync } from 'fs';
-import { resolve, dirname } from 'path';
-import { fileURLToPath } from 'url';
+import { buildHAR } from './lib/har.js';
+import { redactText } from './lib/redact.js';
+import { reportDirFor } from './lib/report-dir.js';
+import { writeFileSync } from 'fs';
+import { resolve } from 'path';
 
 // Analyse + Report zentral aus flow-lib (Single Source of Truth, geteilt mit
 // flow-analyze.js) -- kein eigener Klassifikations-Code mehr im Recorder.
 import {
   analyze, generateReport, getHostname, hostForFilename, slug, timestamp,
 } from './flow-lib.js';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // ── CLI args ──────────────────────────────────────────────────────────────────
 
@@ -75,8 +75,7 @@ const PHASES = [
 
 async function main() {
   const host = getHostname(url);
-  const reportDir = resolve(__dirname, 'reports', project);
-  if (!existsSync(reportDir)) mkdirSync(reportDir, { recursive: true });
+  const reportDir = reportDirFor(project);
 
   const ts = timestamp();
   const base = `flow-${hostForFilename(url)}-${slug(label)}-${ts}`;
@@ -86,15 +85,12 @@ async function main() {
   const harPath = resolve(reportDir, harFile);
 
   console.log(`\n  Flow-Recorder — ${label}`);
-  console.log(`  URL: ${url}`);
+  console.log(`  URL: ${redactText(url)}`);
   console.log(`  Klick den Funnel durch und markiere die Phasen im Overlay.`);
   console.log(`  "Aufnahme beenden" schliesst die Aufzeichnung.\n`);
 
   const browser = await chromium.launch({ headless });
-  const context = await browser.newContext({
-    recordHar: { path: harPath, content: 'embed' },
-    viewport: null,
-  });
+  const context = await browser.newContext({ viewport: null });
   const page = await context.newPage();
 
   const collector = await createCollector(context, 'start');
@@ -122,7 +118,6 @@ async function main() {
       console.log(`\n  Fenster geschlossen — analysiere, was aufgezeichnet wurde...`);
     }
   } finally {
-    // Context schliessen flusht das HAR auf die Platte.
     await context.close().catch(() => {});
     await browser.close().catch(() => {});
   }
@@ -131,11 +126,13 @@ async function main() {
   const analysis = await analyze(requests, url);
 
   const meta = {
-    url, label, project, timestamp: ts,
+    url: redactText(url), label, project, timestamp: ts,
     host, source: 'live', phasesReached: [...phasesReached],
     harFile, snapshotFile, reportFile,
   };
 
+  const har = buildHAR(requests, { creator: 'flow-recorder.js', title: url });
+  writeFileSync(harPath, JSON.stringify(har, null, 2), 'utf-8');
   const snapshot = { meta, ...analysis };
   writeFileSync(resolve(reportDir, snapshotFile), JSON.stringify(snapshot, null, 2), 'utf-8');
   writeFileSync(resolve(reportDir, reportFile), generateReport(analysis, meta), 'utf-8');
@@ -145,7 +142,7 @@ async function main() {
   console.log(`  PII-Vendors: ${analysis.pii.length}`);
   console.log(`\n  Snapshot: ${resolve(reportDir, snapshotFile)}`);
   console.log(`  Report:   ${resolve(reportDir, reportFile)}`);
-  console.log(existsSync(harPath) ? `  HAR:      ${harPath}\n` : '  HAR:      nicht geschrieben (Browser vorher beendet)\n');
+  console.log(`  HAR:      ${harPath}\n`);
 }
 
 main().catch(err => { console.error('\n  FEHLER:', errorText(err)); process.exit(1); });

@@ -10,6 +10,7 @@
 
 import { analyzeRequests } from './lib/tracking-classify.js';
 import { requestRecords } from './lib/service-records.js';
+import { inlineAll } from './lib/markdown.js';
 import { piiFromRecord, hashLabel, eventName, accountId, PROVIDER_LABEL } from './pii-lib/index.js';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -156,7 +157,8 @@ export async function analyze(requests, siteUrl) {
 
 // ── Report ────────────────────────────────────────────────────────────────────
 
-export function generateReport(analysis, meta) {
+export function generateReport(...input) {
+  const [analysis, meta] = input.map(v => inlineAll(v));
   const L = [];
   const ln = (s = '') => L.push(s);
   const yn = (b) => b ? 'JA' : '-';
@@ -250,7 +252,7 @@ export function generateReport(analysis, meta) {
 // ── HAR-Parsing ───────────────────────────────────────────────────────────────
 
 // Wandelt HAR-Entries in normalisierte Requests { url, method, postData, phase }.
-// phase kommt aus dem HAR-pageref (falls vorhanden), sonst 'flow'. postData wird
+// phase kommt aus _phase (HARs dieses Projekts) oder pageref, sonst 'flow'. postData wird
 // aus request.postData.text bzw. params rekonstruiert.
 export function harToRequests(har) {
   const entries = (har && har.log && Array.isArray(har.log.entries)) ? har.log.entries : [];
@@ -270,7 +272,8 @@ export function harToRequests(har) {
       url: req.url || '',
       method: req.method || 'GET',
       postData,
-      phase: e.pageref || 'flow',
+      phase: e._phase || e.pageref || 'flow',
+      ...(e._blocked ? { blocked: e._blocked } : {}),
     };
   }).filter(r => r.url);
 }

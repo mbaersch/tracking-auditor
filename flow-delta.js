@@ -14,13 +14,12 @@
  *   --project    Projektname (bestimmt reports/<project>/)
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
-import { resolve, dirname } from 'path';
-import { fileURLToPath } from 'url';
+import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { resolve } from 'path';
 import { timestamp } from './flow-lib.js';
+import { inlineAll } from './lib/markdown.js';
+import { reportDirFor } from './lib/report-dir.js';
 import { hashLabel } from './pii-lib/index.js';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const args = process.argv.slice(2);
 const get = (flag) => { const i = args.indexOf(flag); return i !== -1 ? args[i + 1] : null; };
@@ -41,8 +40,8 @@ function loadSnapshot(p) {
   catch (e) { console.error(`  FEHLER: Snapshot kein JSON: ${e.message}`); process.exit(1); }
 }
 
-const base = loadSnapshot(baselineArg);
-const curr = loadSnapshot(currentArg);
+const base = inlineAll(loadSnapshot(baselineArg));
+const curr = inlineAll(loadSnapshot(currentArg));
 
 // ── Diff-Helfer ───────────────────────────────────────────────────────────────
 
@@ -204,8 +203,7 @@ ln();
 
 // ── Schreiben ─────────────────────────────────────────────────────────────────
 
-const reportDir = resolve(__dirname, 'reports', project);
-if (!existsSync(reportDir)) mkdirSync(reportDir, { recursive: true });
+const reportDir = reportDirFor(project);
 const ts = timestamp();
 const outFile = `delta-${ts}.md`;
 writeFileSync(resolve(reportDir, outFile), L.join('\n'), 'utf-8');

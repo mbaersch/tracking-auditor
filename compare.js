@@ -18,8 +18,8 @@
  */
 
 import { chromium } from './lib/playwright.js';
-import { writeFileSync, existsSync, mkdirSync } from 'fs';
-import { resolve, dirname } from 'path';
+import { writeFileSync } from 'fs';
+import { resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { getHostname, matchRequest, deduplicateMatches, analyzeRequests } from './lib/tracking-classify.js';
 import { createCollector } from './lib/collector.js';
@@ -28,9 +28,10 @@ import { buildHAR } from './lib/har.js';
 import { errorText } from './lib/overlay.js';
 import { showConsentCard, showStatusBar } from './browser-ui.js';
 import { openPage } from './lib/page-load.js';
+import { reportDirFor } from './lib/report-dir.js';
+import { redactText } from './lib/redact.js';
+import { inlineAll } from './lib/markdown.js';
 import { newServiceMap, collectServiceRecords, formatServiceTable } from './lib/service-records.js';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // True, wenn die Datei direkt per `node compare.js` gestartet wurde (nicht importiert).
 // ESM-Pendant zu `require.main === module` -- haelt die Datei fuer Offline-Tests
@@ -170,7 +171,8 @@ function buildDiff(analysisA, analysisB) {
 
 // ── Report Generation ─────────────────────────────────────────────────────────
 
-function generateCompareReport(analysisA, analysisB, diff, meta) {
+function generateCompareReport(...input) {
+  const [analysisA, analysisB, diff, meta] = input.map(v => inlineAll(v));
   const lines = [];
   const ln = (s = '') => lines.push(s);
   const httpNote = (status) => status >= 400 ? ` (⚠ HTTP ${status})` : '';
@@ -363,7 +365,7 @@ async function measureSide(browser, url, label, postWait) {
   try {
     const collector = await createCollector(context, 'pre-consent');
 
-    console.log(`  Lade ${label}: ${url}`);
+    console.log(`  Lade ${label}: ${redactText(url)}`);
     const load = await openPage(page, url, { waitUntil: 'domcontentloaded', timeout: 30000 });
     if (load.error) throw new Error(`${label} (${url}) konnte nicht geladen werden: ${load.error}`);
     if (load.status >= 400) console.warn(`  WARNUNG: ${label} antwortet mit HTTP ${load.status}`);
@@ -392,9 +394,10 @@ async function measureSide(browser, url, label, postWait) {
 }
 
 async function main() {
+  const reportDir = reportDirFor(project);
   console.log(`\n  Tracking-Vergleich`);
-  console.log(`  A: ${urlA}  (${effectiveLabelA})`);
-  console.log(`  B: ${urlB}  (${effectiveLabelB})\n`);
+  console.log(`  A: ${redactText(urlA)}  (${effectiveLabelA})`);
+  console.log(`  B: ${redactText(urlB)}  (${effectiveLabelB})\n`);
 
   const browser = await chromium.launch({ headless: false });
 
@@ -414,10 +417,6 @@ async function main() {
     console.log(`  Seite A: ${analysisA.requestCount.total} Requests (${analysisA.all.length} Produkte)`);
     console.log(`  Seite B: ${analysisB.requestCount.total} Requests (${analysisB.all.length} Produkte)`);
     console.log(`  Nur A: ${diff.onlyA.length} | Nur B: ${diff.onlyB.length} | Beide: ${diff.both.length}\n`);
-
-    // Report-Verzeichnis
-    const reportDir = resolve(__dirname, 'reports', project);
-    if (!existsSync(reportDir)) mkdirSync(reportDir, { recursive: true });
 
     const ts = timestamp();
     const hostSlug = hostForFilename(urlA);

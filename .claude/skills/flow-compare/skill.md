@@ -28,7 +28,7 @@ node flow-analyze.js --har <pfad/baseline.har> --project <name> --label baseline
 
 - **`--url` moeglichst immer mitgeben** -- bestimmt die First-Party-Domain sicher (sonst aus HAR geraten, was bei GTM-lastigen HARs danebenliegen kann).
 - **Project name:** wie bei tagging-audit aus der URL als `subdomain_domain_tld` ableiten, nicht fragen.
-- Ausgabe: `flow-<host>-baseline-<ts>-snapshot.json` (dauerhafte Grundlage), `-report.md`, HAR-Kopie.
+- Ausgabe: `flow-<host>-baseline-<ts>-snapshot.json` (dauerhafte Grundlage), `-report.md`, geschwaerzte HAR-Kopie. Das Original enthaelt Zugangsdaten und Klartext des Testkaufs, nicht weitergeben.
 
 ### 2. Nachher-Lauf auswerten (nach der Umstellung)
 
@@ -94,6 +94,7 @@ Ausgabe: `reports/<project>/delta-<ts>.md`. **Mit Read lesen** und bewertet zusa
 - Ein Request kann **mehrere Events** liefern (OpenAI batcht mehrere Events in einen POST). Jedes wird einzeln ausgewertet, damit im Batch mitgeschickte Identifier nicht verloren gehen.
 - Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar): Praesenz-Erkennung ueber `tracking-vendors.json`.
 - Transport `first-party` beruht auf einem eTLD+1-Vergleich gegen die Shop-URL. Bei gefilterten HARs (nur Vendor-Requests, kein HTML-Dokument) raet `inferSiteUrl` den Host falsch -- dann ist die Transport-Spalte nicht belastbar. In dem Fall `--url` explizit setzen.
+- `REDACTED` und `redacted@example.invalid` in Report und HAR sind Platzhalter: Dort wurde Klartext gesendet, das Tool hat ihn nach der Auswertung geschwaerzt.
 
 ## Abgrenzung
 
