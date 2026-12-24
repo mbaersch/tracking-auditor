@@ -9,14 +9,15 @@ const verzeichnis = fileURLToPath(new URL('.', import.meta.url));
 
 export function startServer(port = 0) {
   const server = createServer(async (req, res) => {
-    const pfad = new URL(req.url ?? '/', 'http://localhost').pathname;
+    const pfad = (req.url ?? '/').split(/[?#]/)[0];
     const datei = normalize(join(verzeichnis, pfad));
     if (!datei.startsWith(verzeichnis) || !datei.endsWith('.html')) {
       res.writeHead(404).end('nicht gefunden');
       return;
     }
     try {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(await readFile(datei));
+      const inhalt = await readFile(datei);
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(inhalt);
     } catch {
       res.writeHead(404).end('nicht gefunden');
     }
