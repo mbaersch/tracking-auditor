@@ -13,7 +13,7 @@ import {
   extractFirstPartyCollectMatches,
 } from './lib/tracking-classify.js';
 import {
-  parseRequests, parseRequestsAsync, piiFromRecord, eventName, accountId, PROVIDER_LABEL,
+  parseRequests, parseRequestsAsync, piiFromRecord, hashLabel, eventName, accountId, PROVIDER_LABEL,
 } from './pii-lib/index.js';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -75,7 +75,7 @@ export async function analyze(requests, siteUrl) {
         hosts: new Set(), transports: new Set(), phases: new Set(),
         events: new Set(), account: new Set(),
         fields: { email: false, phone: false, name: false, address: false },
-        hashed: false,
+        hashed: false, plain: false,
       });
     }
     const p = piiMap.get(provider);
@@ -86,6 +86,7 @@ export async function analyze(requests, siteUrl) {
     const acc = accountId(rec); if (acc) p.account.add(String(acc));
     for (const k of ['email', 'phone', 'name', 'address']) p.fields[k] = p.fields[k] || pf.fields[k];
     p.hashed = p.hashed || pf.hashed;
+    p.plain = p.plain || pf.plain;
   };
 
   for (const [i, r] of requests.entries()) {
@@ -161,7 +162,7 @@ export async function analyze(requests, siteUrl) {
       provider: p.provider, vendor: p.vendor,
       hosts: arr(p.hosts), transports: arr(p.transports), phases: arr(p.phases),
       events: arr(p.events), account: arr(p.account),
-      fields: p.fields, hashed: p.hashed,
+      fields: p.fields, hashed: p.hashed, plain: p.plain,
     })),
     consentMode: {
       gcsCounts,
@@ -215,7 +216,7 @@ export function generateReport(analysis, meta) {
     ln(`| _kein PII-Versand erkannt_ | - | - | - | - | - | - | - |`);
   }
   for (const p of analysis.pii) {
-    ln(`| ${p.vendor} | ${yn(p.fields.email)} | ${yn(p.fields.phone)} | ${yn(p.fields.name)} | ${yn(p.fields.address)} | ${p.hashed ? 'ja' : 'nein'} | ${p.phases.join(', ') || '-'} | ${p.transports.join(', ') || '-'} |`);
+    ln(`| ${p.vendor} | ${yn(p.fields.email)} | ${yn(p.fields.phone)} | ${yn(p.fields.name)} | ${yn(p.fields.address)} | ${hashLabel(p) || 'unbekannt'} | ${p.phases.join(', ') || '-'} | ${p.transports.join(', ') || '-'} |`);
   }
   ln();
 

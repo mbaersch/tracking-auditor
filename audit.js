@@ -42,6 +42,7 @@ import {
   extractDataClientTransports,
 } from './lib/tracking-classify.js';
 import { rejectMode, directRejectSelector } from './lib/cmp.js';
+import { parseGcs, parseGcd } from './pii-lib/ga4.js';
 import { parseOpenAiRequest, isOpenAiSdkHost } from './pii-lib/openai.js';
 import {
   newServiceMap, collectServiceRecords, formatServiceTable, enhancedConversionsFrom, remarketingFrom,
@@ -562,6 +563,13 @@ function normalizeProduct(product) {
   };
 }
 
+/** Event-Name eines dataLayer-Eintrags, auch aus gtag('event', name, …) ({0: 'event', 1: name}). */
+function dataLayerEventName(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const name = entry[0] === 'event' ? entry[1] : entry.event;
+  return typeof name === 'string' && name ? name : null;
+}
+
 /**
  * Analyze product data consistency across E-Commerce steps.
  */
@@ -588,7 +596,8 @@ function analyzeEcommerceProducts(ecomSteps) {
       }
     }
 
-    stepProducts.push({ name: step.name, products, format, formatPath });
+    const events = step.dataLayerDiff.map(dataLayerEventName).filter(Boolean);
+    stepProducts.push({ name: step.name, products, events, format, formatPath });
   }
 
   // Determine primary format
@@ -619,12 +628,11 @@ function analyzeEcommerceProducts(ecomSteps) {
     const expected = EXPECTED_EVENTS[step.name];
     if (!expected) continue;
 
-    const actualEvents = step.products.map(p => p.event).filter(Boolean);
     const hasExpected = expected.some(e =>
-      actualEvents.some(a => a.toLowerCase() === e.toLowerCase())
+      step.events.some(a => a.toLowerCase() === e.toLowerCase())
     );
 
-    if (!hasExpected && step.products.length === 0) {
+    if (!hasExpected) {
       missingEvents.push({ step: step.name, expected });
     }
   }
@@ -994,50 +1002,35 @@ async function detectCMP(page, library) {
 /**
  * Analyze Consent Mode gcs transition across phases.
  * Returns { preGcs, postGcs, ecomGcs[], status }
- *   status: 'update_ok' | 'no_update' | 'no_consent_mode' | 'ecom_stale'
+ *   status: 'update_ok' | 'no_update' | 'already_granted' | 'no_consent_mode' | 'ecom_stale'
  */
 function analyzeConsentModeTransition(reportData) {
-  const preParams = reportData.preConsent.consentMode || [];
+  const withGcs = (params) => (params || []).filter(p => parseGcs(p.gcs));
+  const preGcs = withGcs(reportData.preConsent.consentMode)[0]?.gcs || null;
   const postParams = reportData.postAccept.consentMode || [];
 
-  const preGcs = preParams.length > 0 ? preParams[0].gcs : null;
+  // Ein Update liegt vor, wenn ein Purpose neu erteilt ist. consent_update-Pings ohne gcs
+  // tragen den Zustand nur im gcd.
+  const pre = parseGcs(preGcs);
+  const granted = (state) => state === 'granted';
+  const isUpdate = (p) => {
+    const post = parseGcs(p.gcs);
+    if (post) return ['adStorage', 'analyticsStorage'].some(k => granted(post[k]) && !granted(pre?.[k]));
+    return p.event === 'consent_update' && (parseGcd(p.gcd) || []).some(x => granted(x.state));
+  };
+  const postEntry = postParams.find(isUpdate) || withGcs(postParams).at(-1) || postParams[0] || null;
+  const result = { preGcs, postGcs: postEntry?.gcs || null, postGcd: postEntry?.gcd || null, ecomGcs: [] };
 
-  // Look for an actual update signal: either en=consent_update, or any gcs value
-  // that indicates granted consent (G1x1 / G11x pattern) and differs from preGcs.
-  const postUpdate = postParams.find(p =>
-    p.event === 'consent_update' || (p.gcs && p.gcs !== '-' && p.gcs !== preGcs && /^G1[01][01]$/.test(p.gcs))
-  );
-  const postEntry = postUpdate || (postParams.length > 0 ? postParams[0] : null);
-  const postGcs = postEntry ? postEntry.gcs : null;
-  const postGcd = postEntry ? postEntry.gcd : null;
-
-  // Collect E-Commerce gcs values
-  const ecomGcs = [];
-  if (reportData.ecommerce) {
-    for (const step of reportData.ecommerce) {
-      if (step.consentMode && step.consentMode.length > 0) {
-        ecomGcs.push({ step: step.name, gcs: step.consentMode[0].gcs });
-      }
-    }
+  // Je E-Commerce-Schritt zaehlt ein Ping im alten Zustand, auch wenn andere aktualisiert sind.
+  for (const step of reportData.ecommerce || []) {
+    const values = withGcs(step.consentMode).map(p => p.gcs);
+    if (values.length) result.ecomGcs.push({ step: step.name, gcs: values.includes(preGcs) ? preGcs : values[0] });
   }
 
-  // No consent mode at all
-  if (!preGcs || preGcs === '-') {
-    return { preGcs, postGcs, postGcd, ecomGcs, status: 'no_consent_mode' };
-  }
-
-  // Check if post-accept shows an update (G100 → G1xx where at least one digit changed)
-  if (!postUpdate) {
-    return { preGcs, postGcs, postGcd, ecomGcs, status: 'no_update' };
-  }
-
-  // Post-accept updated – check E-Commerce steps for stale values
-  const hasStaleEcom = ecomGcs.some(e => e.gcs === preGcs);
-  if (hasStaleEcom) {
-    return { preGcs, postGcs, postGcd, ecomGcs, status: 'ecom_stale' };
-  }
-
-  return { preGcs, postGcs, postGcd, ecomGcs, status: 'update_ok' };
+  if (!pre) return { ...result, status: 'no_consent_mode' };
+  if (granted(pre.adStorage) && granted(pre.analyticsStorage)) return { ...result, status: 'already_granted' };
+  if (!postParams.some(isUpdate)) return { ...result, status: 'no_update' };
+  return { ...result, status: result.ecomGcs.some(e => e.gcs === preGcs) ? 'ecom_stale' : 'update_ok' };
 }
 
 // ── HAR Export ────────────────────────────────────────────────────────────────
@@ -1514,10 +1507,17 @@ function formatOpenAiSection(openai) {
   return md;
 }
 
+function formatMissingEvents(missingEvents) {
+  if (!missingEvents.length) return '';
+  return '**Fehlende Events:**\n\n'
+    + missingEvents.map(m => `- ${m.step}: Kein \`${m.expected[0]}\` Event gefunden\n`).join('') + '\n';
+}
+
 function formatProductAnalysis(analysis) {
-  if (!analysis || !analysis.format) return '';
+  if (!analysis || (!analysis.format && !analysis.missingEvents.length)) return '';
 
   let md = '### Produktdaten-Analyse\n\n';
+  if (!analysis.format) return md + '_Keine Produktdaten im dataLayer gefunden._\n\n' + formatMissingEvents(analysis.missingEvents);
 
   // Format
   const formatLabels = {
@@ -1557,14 +1557,7 @@ function formatProductAnalysis(analysis) {
     md += '**Fokus-Produkt:** _Kein Produkt über mehrere Schritte identifizierbar._\n\n';
   }
 
-  // Missing events
-  if (analysis.missingEvents.length > 0) {
-    md += '**Fehlende Events:**\n\n';
-    for (const m of analysis.missingEvents) {
-      md += `- ${m.step}: Kein \`${m.expected[0]}\` Event gefunden\n`;
-    }
-    md += '\n';
-  }
+  md += formatMissingEvents(analysis.missingEvents);
 
   // Consistency summary
   const c = analysis.consistency;
@@ -1590,7 +1583,7 @@ function generateTLDR(data) {
   let md = '## Zusammenfassung\n\n';
 
   // Consent Mode parameters
-  const preGcs = data.preConsent.consentMode?.[0];
+  const preGcs = data.preConsent.consentMode?.find(p => p.gcs !== '-') || data.preConsent.consentMode?.[0];
   const cmtForSummary = data.consentModeTransition;
   // Prefer the transition-detected post-accept entry (finds the real G1xx update
   // even if an earlier request with gcs=- appeared first in the array).
@@ -1612,9 +1605,12 @@ function generateTLDR(data) {
         md += `**Advanced Consent Mode:** ${cmt.preGcs} → ${cmt.postGcs} (Update korrekt)\n\n`;
       } else if (cmt.status === 'no_update') {
         md += `**Advanced Consent Mode:** ⚠️ ${cmt.preGcs} → kein Update nach Accept erkannt\n`;
-        md += `> Basic Consent Mode aktiv. Nach Accept wurden keine neuen Google-Pings mit aktualisiertem gcs erfasst. `;
-        md += `Fuer Advanced Consent Mode muss der CMP-Consent ueber \`gtag('consent', 'update', ...)\` an Google weitergegeben werden, `;
+        md += `> Google-Pings laufen schon vor der Einwilligung (gcs=${cmt.preGcs}), nach Accept kam aber keiner mit neu erteiltem Consent. `;
+        md += `Dafuer muss der CMP-Consent ueber \`gtag('consent', 'update', ...)\` an Google weitergegeben werden, `;
         md += `damit nach Accept ein Ping mit z.B. G111 gesendet wird.\n\n`;
+      } else if (cmt.status === 'already_granted') {
+        md += `**Consent Mode:** ⚠️ gcs steht schon vor der Einwilligung auf ${cmt.preGcs} (erteilt)`;
+        md += cmt.postGcs && cmt.postGcs !== '-' && cmt.postGcs !== cmt.preGcs ? ` und nach Accept auf ${cmt.postGcs}\n\n` : '\n\n';
       } else if (cmt.status === 'ecom_stale') {
         md += `**Advanced Consent Mode:** ⚠️ ${cmt.preGcs} → ${cmt.postGcs} (Update ok, aber E-Commerce-Steps haben noch ${cmt.preGcs})\n`;
         md += `> Consent Mode Update nach Accept erkannt, aber im E-Commerce-Pfad wurden weiterhin Pings mit ${cmt.preGcs} erfasst.\n\n`;
@@ -1703,10 +1699,10 @@ function generateTLDR(data) {
         .map(t => t.product || t.vendor)
         .join(', ') || '_keine_';
       if (hasConsentMode) {
-        const gcs = step.consentMode?.[0]?.gcs || '–';
-        const preGcs = data.consentModeTransition?.preGcs;
-        const warning = (preGcs && gcs === preGcs) ? ' ⚠️' : '';
-        md += `| ${step.name} | ${trackers} | ${gcs}${warning} |\n`;
+        const values = [...new Set((step.consentMode || []).map(p => p.gcs).filter(g => g !== '-'))];
+        const cmt = data.consentModeTransition;
+        const stale = ['no_update', 'ecom_stale'].includes(cmt?.status) && values.includes(cmt.preGcs);
+        md += `| ${step.name} | ${trackers} | ${values.join(', ') || '–'}${stale ? ' ⚠️' : ''} |\n`;
       } else {
         md += `| ${step.name} | ${trackers} |\n`;
       }
@@ -1909,7 +1905,9 @@ function generateReport(data) {
     if (cmt.status === 'update_ok') {
       md += `> **Advanced Consent Mode Update:** ${cmt.preGcs} → ${cmt.postGcs} ✓\n`;
     } else if (cmt.status === 'no_update') {
-      md += `> **⚠️ Kein Consent Mode Update:** gcs ist nach Accept immer noch ${cmt.preGcs}\n`;
+      md += `> **⚠️ Kein Consent Mode Update:** ${cmt.postGcs && cmt.postGcs !== '-' ? `gcs ist nach Accept ${cmt.postGcs}` : 'nach Accept kein Google-Ping mit gcs erfasst'} (vorher ${cmt.preGcs})\n`;
+    } else if (cmt.status === 'already_granted') {
+      md += `> **⚠️ Consent schon vor der Einwilligung erteilt:** gcs ist in Pre-Consent ${cmt.preGcs}, ein Update ist deshalb nicht pruefbar\n`;
     } else if (cmt.status === 'ecom_stale') {
       md += `> **⚠️ Consent Mode Update teilweise:** ${cmt.preGcs} → ${cmt.postGcs}, aber E-Commerce-Steps haben noch ${cmt.preGcs}\n`;
     }

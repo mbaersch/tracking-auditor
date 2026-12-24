@@ -18,6 +18,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { timestamp } from './flow-lib.js';
+import { hashLabel } from './pii-lib/index.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -68,6 +69,13 @@ function piiIndex(arr) {
 
 const FIELDS = ['email', 'phone', 'name', 'address'];
 
+const HASH_UNKNOWN = 'unbekannt';
+// Snapshots ohne `plain` stammen aus einer Version mit unzuverlaessigem Hash-Status.
+function hashText(p) {
+  if (!p) return '-';
+  return p.plain === undefined ? HASH_UNKNOWN : hashLabel(p) || HASH_UNKNOWN;
+}
+
 function diffPii(a, b) {
   const ia = piiIndex(a), ib = piiIndex(b);
   const providers = [...new Set([...ia.keys(), ...ib.keys()])];
@@ -78,18 +86,16 @@ function diffPii(a, b) {
     const fb = pb ? pb.fields : { email: false, phone: false, name: false, address: false };
     const added = FIELDS.filter(f => !fa[f] && fb[f]);
     const removed = FIELDS.filter(f => fa[f] && !fb[f]);
-    const hashedA = pa ? pa.hashed : false;
-    const hashedB = pb ? pb.hashed : false;
+    const hashA = hashText(pa), hashB = hashText(pb);
     let status = 'identisch';
     if (!pa && pb) status = 'NEU (PII)';
     else if (pa && !pb) status = 'entfallen';
     else if (added.length || removed.length) status = 'geaendert';
-    else if (hashedA !== hashedB) status = 'geaendert (Hash)';
+    else if (hashA !== hashB && hashA !== HASH_UNKNOWN && hashB !== HASH_UNKNOWN) status = 'geaendert (Hash)';
     rows.push({
       provider: prov,
       vendor: (pb || pa).vendor,
-      fa, fb, added, removed, hashedA, hashedB, status,
-      transportsA: pa ? pa.transports : [], transportsB: pb ? pb.transports : [],
+      fa, fb, added, removed, hashA, hashB, status,
     });
   }
   return rows;
@@ -102,7 +108,6 @@ const piiRows = diffPii(base.pii || [], curr.pii || []);
 
 const L = [];
 const ln = (s = '') => L.push(s);
-const yn = (b) => b ? 'JA' : '-';
 const nmeta = base.meta || {}, cmeta = curr.meta || {};
 
 ln(`# Flow-Delta: ${nmeta.label || 'baseline'} -> ${cmeta.label || 'current'}`);
@@ -147,7 +152,7 @@ ln(`|--------|--------------------------|-----|-----------|-------------|-------
 if (piiRows.length === 0) ln(`| _keine PII in beiden Laeufen_ | - | - | - | - | - |`);
 const fstr = (f) => FIELDS.filter(x => f[x]).join('+') || 'keine';
 for (const r of piiRows.sort((a, b) => a.status.localeCompare(b.status))) {
-  ln(`| ${r.vendor} | ${fstr(r.fa)} -> ${fstr(r.fb)} | ${r.added.join(', ') || '-'} | ${r.removed.join(', ') || '-'} | ${r.hashedA ? 'ja' : 'nein'} -> ${r.hashedB ? 'ja' : 'nein'} | ${r.status} |`);
+  ln(`| ${r.vendor} | ${fstr(r.fa)} -> ${fstr(r.fb)} | ${r.added.join(', ') || '-'} | ${r.removed.join(', ') || '-'} | ${r.hashA} -> ${r.hashB} | ${r.status} |`);
 }
 ln();
 

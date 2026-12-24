@@ -68,7 +68,7 @@ Ausgewertet mit den Parsern der pii-lib: Events, Werte und Nutzerdaten je Phase 
 | Dienst | Phase | Events | Wert | Transaktion | Artikel | Nutzerdaten | Consent-Signal |
 |--------|-------|--------|------|-------------|---------|-------------|----------------|
 | Google Analytics 4 | pre-consent | page_view | – | – | – | – | gcs=G100 |
-| Google Analytics 4 | post-consent | page_view, generate_lead | – | – | – | E-Mail (⚠ nicht gehasht erkannt) | gcs=G111 |
+| Google Analytics 4 | post-consent | page_view, generate_lead | – | – | – | E-Mail (gehasht) | gcs=G111 |
 | Meta Pixel | post-consent | Lead | – | – | – | E-Mail (gehasht) | – |
 | Microsoft UET (Bing Ads) | post-consent | pageLoad | – | – | – | – | asc=– |
 

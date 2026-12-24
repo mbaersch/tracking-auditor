@@ -162,7 +162,7 @@ Die Card fordert zum manuellen Akzeptieren/Ablehnen auf der Seite auf. Nach dem 
 Der generierte Report enthaelt:
 
 - **Zusammenfassung** -- Tracker-Uebersicht ueber alle Consent-Phasen, Consent Mode Status, TL;DR-Einzeiler fuer alle Findings
-- **Consent Mode Verification** -- Prueft ob nach Accept ein gcs-Update erfolgt (G100 -> G1xx). Zeigt Advanced vs. Basic Consent Mode Diagnose mit Erklaerung
+- **Consent Mode Verification** -- Prueft ob nach Accept ein gcs-Update erfolgt (G100 -> G1xx). Meldet ausserdem, wenn gcs schon vor der Einwilligung auf erteilt steht
 - **Microsoft UET Consent Mode** -- `asc`-Wert jedes UET-Hits pro Phase (`D` = verweigert, `G` = erteilt). Sendet UET nach Reject nur Hits mit `asc=D` und entstehen keine UET-Cookies oder -Storage-Eintraege, gilt das nicht als Tracker trotz Reject
 - **Pre-Consent** -- Tracking vor jeglicher Consent-Entscheidung (Verstoesse sofort erkennbar)
 - **Post-Accept / Post-Reject** -- Diffs bei Cookies, localStorage, Requests, dataLayer
@@ -170,7 +170,7 @@ Der generierte Report enthaelt:
 - **E-Commerce-Pfad** -- dataLayer-Events und Tracker pro Schritt (Kategorie bis Checkout), inkl. Consent Mode Status pro Step
 - **Produktdaten-Analyse** -- Format-Erkennung (GA4/UA/Proprietary), Konsistenz-Check ueber alle E-Commerce-Schritte, fehlende Events
 - **CSP-Blockaden** (nur wenn CSP Tracking-Requests blockiert hat) -- Liste der blockierten Tracker-Domains
-- **Requests je Dienst** -- jeder Tracking-Request wird mit den Parsern unter `pii-lib/` ausgewertet (dieselben 16 Dienste wie im DevTools-Panel der Browser-Extension) und je Dienst und Phase verdichtet: Events, Wert und Waehrung, Transaktion, Artikel, Nutzerdaten (welche Felder, ob gehasht -- nie die Werte) und das Consent-Signal des Requests (`gcs`/`gcd`, UET `asc`, Meta LDU, OpenAI). Google-Ads-Spiegelungen eines Signals (pagead, ccm, 1p-Kopien) zaehlen einmal. Damit faellt z.B. auf, wenn ein Pixel schon vor Consent gehashte E-Mail-Adressen sendet
+- **Requests je Dienst** -- jeder Tracking-Request wird mit den Parsern unter `pii-lib/` ausgewertet (dieselben 16 Dienste wie im DevTools-Panel der Browser-Extension) und je Dienst und Phase verdichtet: Events, Wert und Waehrung, Transaktion, Artikel, Nutzerdaten (welche Felder, ob gehasht, teils oder ganz im Klartext -- nie die Werte) und das Consent-Signal des Requests (`gcs`/`gcd`, UET `asc`, Meta LDU, OpenAI). Google-Ads-Spiegelungen eines Signals (pagead, ccm, 1p-Kopien) zaehlen einmal. Damit faellt z.B. auf, wenn ein Pixel schon vor Consent gehashte E-Mail-Adressen sendet
 - **Tracking Features** (nur wenn Findings vorhanden) -- Enhanced Conversions und Dynamic Remarketing (beide aus den GA4- und Google-Ads-Requests der Parser abgeleitet, inkl. gtag-Format `data=event;google_business_vertical;id`), Meta CAPI, Stape Custom Loader IDs. Warnt zusaetzlich, wenn die CSP per `form-action` oder `frame-src` den Formular-POST des Meta Pixels blockiert: Events ab 2048 Zeichen URL-Laenge (typisch Purchase mit Produktdaten) schickt das Pixel in Chrome nicht per Beacon, sondern per `<form>` in ein iframe an `facebook.com/tr` -- ohne Fallback, die Events gehen verloren, waehrend kleine Events wie PageView unauffaellig durchkommen
 - **OpenAI Ads Pixel** (nur wenn ein Pixel gefunden wurde) -- eigener Abschnitt, weil das Pixel seine Events im POST-Body batcht und dabei mehr ueber sich verraet als andere: Pixel-ID, Events je Consent-Phase (mit Betrag in Minor Units korrekt umgerechnet), der vom Pixel selbst gemeldete Consent-Zustand, die vom SDK **verworfenen** Events samt Grund sowie die User-Daten aufgeschluesselt nach Herkunft -- also ob die Website einen Identifier bewusst uebergeben oder das SDK ihn per Automatic Advanced Matching selbst von der Seite gelesen hat
 
@@ -376,8 +376,8 @@ Bei jedem Push und Pull Request laufen in GitHub Actions (`.github/workflows/tes
 
 | Job | Befehl | Was geprueft wird |
 |---|---|---|
-| `tests` | `npm test` | Klassifizierung und Consent-Auswertung (`lib/`), dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Ohne Browser. |
-| `browser` | `npm run test:browser` | Ein echter Audit-Lauf gegen `test-pages/csp-test.html`, ausgeliefert von `test-pages/server.mjs`: CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick, CSP-Blockaden im Report. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
+| `tests` | `npm test` | Klassifizierung und Consent-Auswertung, Regeln fuer `cmp-library.json`, dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Ohne Browser. |
+| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Flow-Recorder. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
 | `abgleich` | siehe [abgleich/README.md](abgleich/README.md) | Dienst-Erkennung gegen Extension, EC Data Validator und Stage in a Box |
 
 Aendert sich ein Report gewollt, die Baselines mit `npm run test:baseline` neu schreiben und den Diff unter `test/baselines/` pruefen, bevor er committet wird. Eine Aenderung an den Referenz-Requests des Abgleichs veraendert auch die Baselines.
@@ -400,6 +400,12 @@ Bei 17 Eintraegen der CMP-Bibliothek stand fuer `accept` und `reject` derselbe S
 - KA Cookies: Der Reject-Selektor zeigte auf den Einstellungen-Button und ist entfernt (manueller Modus). Der Eintrag "None" (Shop-Hinweis von WooCommerce, keine CMP) ist geloescht.
 - "Manuell übernehmen" in der Status Bar bleibt waehrend der Pre-Consent-Phase sichtbar.
 - Das Projekt steht jetzt unter der [MIT-Lizenz](LICENSE).
+
+### 2026-12-24 -- Korrigierte Aussagen im Report
+- **Nutzerdaten gehasht oder nicht:** Klartext neben einem Hash wird als `⚠ teils Klartext` ausgewiesen (bisher "gehasht"), der GA4-Token `em=tv.1~em.<hash>` als gehasht (bisher "nicht gehasht erkannt"). Nutzerdaten aus gespiegelten Google-Ads-Hits gehen nicht mehr verloren. Flow-Snapshots enthalten dafuer neu `plain`; gegen aeltere Snapshots vergleicht `flow-delta.js` den Hash-Status nicht, Baselines bei Bedarf mit `flow-analyze.js` neu erzeugen.
+- **Consent Mode:** Ein Update zaehlt nur, wenn ein Purpose neu erteilt ist; `G111 -> G100` galt bisher als "Update korrekt". Steht gcs schon vor der Einwilligung auf erteilt, wird das eigens gemeldet.
+- **Fehlende Shop-Events:** Es zaehlt der Event-Name im dataLayer (auch aus `gtag('event', …)`), nicht mehr, ob Produktdaten dabei waren.
+- **`flow-recorder.js`** hat die Seite nie geoeffnet, sondern vor dem Laden auf das Ende der Aufnahme gewartet.
 
 ### 2026-12-20 -- Seznam SEM, Shoptet, Browser-Fenster
 Seznam Event Measurement (`l.seznam.cz/sul.js`, `sem.seznam.cz/rtgconv`) wird als Tracking-Produkt erkannt, die native Shoptet Cookie-Bar steht in der CMP-Bibliothek (Beitrag von František Bujnovský). Die Browser-Fenster von Audit, Vergleich und CMP-Learn passen den Viewport an die Fenstergroesse an, die Status Bar laesst sich verschieben, im interaktiven E-Commerce-Pfad werden neue Tabs mitverfolgt (Beitraege von Andreas Kaiser). E-Commerce-Schritte erfassen ihre Requests jetzt ab Beginn des Schritts statt erst nach dem Laden der Seite: Bisher fehlten dort die Hits beim Seitenladen, etwa GA4 `view_item` oder Meta `ViewContent` auf der Produktseite.

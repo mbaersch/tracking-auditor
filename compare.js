@@ -18,13 +18,12 @@
  */
 
 import { chromium } from './lib/playwright.js';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
+import { writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
-  VENDORS, getHostname, getSiteDomain, truncate,
+  getHostname,
   matchRequest, deduplicateMatches, detectSSTFromUrls, detectSSTFromStape, extractConsentModeParams,
-  STAPE_PATH_HOSTS, canonicalGoogleHost, tryDecodeStapeTransport,
   extractStapeFindings, extractStapeMatches, extractFirstPartyCollectMatches,
 } from './lib/tracking-classify.js';
 import { newServiceMap, collectServiceRecords, formatServiceTable } from './lib/service-records.js';
@@ -154,9 +153,10 @@ async function injectConsentCard(page, label) {
     const card = document.createElement('div');
     card.id = '__compare-card';
     card.innerHTML =
-      '<div id="__compare-card-title">' + label + '</div>' +
+      '<div id="__compare-card-title"></div>' +
       '<div id="__compare-card-msg">Seite l\u00e4dt...</div>' +
       '<button id="__compare-card-btn" disabled>Seite l\u00e4dt...</button>';
+    card.querySelector('#__compare-card-title').textContent = label;
     document.body.appendChild(card);
 
     document.getElementById('__compare-card-btn').addEventListener('click', (e) => {

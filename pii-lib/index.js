@@ -113,28 +113,35 @@ export function piiFromRecord(rec) {
     address: !!ids.address,
   };
   const any = fields.email || fields.phone || fields.name || fields.address;
-  return { fields, any, hashed: recordHashed(rec) };
+  return { fields, any, ...hashState(rec) };
 }
 
-// Best-effort: sind die uebertragenen Identifier gehasht? Flache Parser
-// (meta/tiktok/pinterest/uet/googleads) tragen .hashed pro Feld; GA4 nutzt ein
-// verschachteltes user_data-Objekt mit sha256_*-Keys fuer gehashte Werte.
-function recordHashed(rec) {
-  const ud = rec.userData;
-  if (!ud) return false;
-  const vals = Object.values(ud);
-  if (vals.length && vals.every(v => v && typeof v === 'object' && 'hashed' in v)) {
-    return vals.some(v => v.hashed);
-  }
-  let hashed = false;
-  (function walk(node) {
-    if (!node || typeof node !== 'object') return;
-    for (const k of Object.keys(node)) {
-      if (/^sha256_/.test(k)) hashed = true;
-      else if (node[k] && typeof node[k] === 'object') walk(node[k]);
+// Felder, die ein Dienst gehasht erwartet. Ort, Region, PLZ und Land gehen auch bei
+// korrektem Setup im Klartext raus und zaehlen deshalb nicht.
+const HASH_BUCKETS = new Set(['email', 'phone', 'name', 'firstName', 'lastName', 'street']);
+
+// Hash-Zustand der Identifier eines Records. GA4 fuehrt user_data und den em-Token in
+// piiFields zusammen, alle anderen Parser tragen dieselbe Feldform in userData.
+// Reine Masken (Meta cud/ncud) sind weder Hash noch Klartext.
+function hashState(rec) {
+  const state = { hashed: false, plain: false, emailHashed: false };
+  for (const f of Object.values(rec.piiFields || rec.userData || {})) {
+    if (!f || typeof f !== 'object' || !HASH_BUCKETS.has(f.bucket)) continue;
+    if (f.hashed) {
+      state.hashed = true;
+      if (f.bucket === 'email') state.emailHashed = true;
+    } else if (!f.mask && !f.normalizedMask) {
+      state.plain = true;
     }
-  })(ud);
-  return hashed;
+  }
+  return state;
+}
+
+/** Text zum Hash-Zustand; null, wenn er sich aus dem Request nicht ablesen laesst. */
+export function hashLabel({ hashed, plain }) {
+  if (hashed && plain) return 'teils Klartext';
+  if (plain) return 'Klartext';
+  return hashed ? 'gehasht' : null;
 }
 
 // Best-effort Eventname ueber alle Provider hinweg.
