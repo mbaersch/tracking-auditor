@@ -26,6 +26,10 @@ import {
   matchRequest, deduplicateMatches, detectSSTFromUrls, detectSSTFromStape, extractConsentModeParams,
   extractStapeFindings, extractStapeMatches, extractFirstPartyCollectMatches,
 } from './lib/tracking-classify.js';
+import { createCollector } from './lib/collector.js';
+import { consentTransition } from './lib/consent-mode.js';
+import { buildHAR } from './lib/har.js';
+import { openPage } from './lib/page-load.js';
 import { newServiceMap, collectServiceRecords, formatServiceTable } from './lib/service-records.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -67,39 +71,6 @@ function timestamp() {
 
 const effectiveLabelA = labelA || getHostname(urlA) || 'Seite A';
 const effectiveLabelB = labelB || getHostname(urlB) || 'Seite B';
-
-// ── Request Collector ─────────────────────────────────────────────────────────
-
-function setupRequestCollector(page) {
-  const requests = [];
-  let currentPhase = 'pre-consent';
-
-  page.on('request', (req) => {
-    requests.push({
-      url: req.url(),
-      method: req.method(),
-      headers: req.headers(),
-      postData: req.method() === 'POST' ? (req.postData() || null) : null,
-      phase: currentPhase,
-      startTime: Date.now(),
-    });
-  });
-
-  page.on('response', (resp) => {
-    const entry = requests.findLast(r => r.url === resp.url() && !r.status);
-    if (entry) {
-      entry.status = resp.status();
-      entry.responseHeaders = resp.headers();
-      entry.endTime = Date.now();
-    }
-  });
-
-  return {
-    getAll: () => [...requests],
-    getByPhase: (phase) => requests.filter(r => r.phase === phase),
-    setPhase: (phase) => { currentPhase = phase; },
-  };
-}
 
 // ── Browser-UI: Consent Card ──────────────────────────────────────────────────
 
@@ -243,20 +214,16 @@ async function analyzeSide(collector, siteUrl) {
   const allRequests = collector.getAll();
 
   // Stape Custom Loader: classify tunneled hits and merge them into the matched
-  // trackers per phase so Stape-tunneled vendors surface alongside direct requests.
+  // trackers so Stape-tunneled vendors surface alongside direct requests.
   const preStapeMatches = extractStapeMatches(preConsent, siteUrl);
-  const postStapeMatches = extractStapeMatches(postConsent, siteUrl);
   const allStapeMatches = extractStapeMatches(allRequests, siteUrl);
 
   const preMatched = [...preConsent.map(r => matchRequest(r.url, siteUrl)).filter(Boolean), ...preStapeMatches,
     ...extractFirstPartyCollectMatches(preConsent, siteUrl)];
-  const postMatched = [...postConsent.map(r => matchRequest(r.url, siteUrl)).filter(Boolean), ...postStapeMatches,
-    ...extractFirstPartyCollectMatches(postConsent, siteUrl)];
   const allMatched = [...allRequests.map(r => matchRequest(r.url, siteUrl)).filter(Boolean), ...allStapeMatches,
     ...extractFirstPartyCollectMatches(allRequests, siteUrl)];
 
   const preDeduped = deduplicateMatches(preMatched);
-  const postDeduped = deduplicateMatches(postMatched);
   const allDeduped = deduplicateMatches(allMatched);
 
   // SST Detection
@@ -285,7 +252,6 @@ async function analyzeSide(collector, siteUrl) {
 
   return {
     preConsent: preDeduped,
-    postConsent: postDeduped,
     all: allDeduped,
     sst: {
       containers: [...sst.containers],
@@ -348,75 +314,22 @@ function buildDiff(analysisA, analysisB) {
 
   const cmA = analysisA.consentMode;
   const cmB = analysisB.consentMode;
+  const a = consentTransition(cmA.pre, cmA.post);
+  const b = consentTransition(cmB.pre, cmB.post);
+  const value = (entry, field) => entry?.[field] || '-';
   const consentModeDiff = {
     typeA: cmA.type,
     typeB: cmB.type,
     typesMatch: cmA.type === cmB.type,
-    preGcsA: cmA.pre.length > 0 ? cmA.pre[0].gcs : '-',
-    preGcsB: cmB.pre.length > 0 ? cmB.pre[0].gcs : '-',
-    postGcsA: cmA.post.length > 0 ? cmA.post[0].gcs : '-',
-    postGcsB: cmB.post.length > 0 ? cmB.post[0].gcs : '-',
-    preGcdA: cmA.pre.length > 0 ? cmA.pre[0].gcd : '-',
-    preGcdB: cmB.pre.length > 0 ? cmB.pre[0].gcd : '-',
-    postGcdA: cmA.post.length > 0 ? cmA.post[0].gcd : '-',
-    postGcdB: cmB.post.length > 0 ? cmB.post[0].gcd : '-',
-    preGcsMatch: (cmA.pre.length > 0 ? cmA.pre[0].gcs : '-') === (cmB.pre.length > 0 ? cmB.pre[0].gcs : '-'),
-    postGcsMatch: (cmA.post.length > 0 ? cmA.post[0].gcs : '-') === (cmB.post.length > 0 ? cmB.post[0].gcs : '-'),
+    preGcsA: value(a.pre, 'gcs'), preGcsB: value(b.pre, 'gcs'),
+    postGcsA: value(a.post, 'gcs'), postGcsB: value(b.post, 'gcs'),
+    preGcdA: value(a.pre, 'gcd'), preGcdB: value(b.pre, 'gcd'),
+    postGcdA: value(a.post, 'gcd'), postGcdB: value(b.post, 'gcd'),
+    preGcsMatch: value(a.pre, 'gcs') === value(b.pre, 'gcs'),
+    postGcsMatch: value(a.post, 'gcs') === value(b.post, 'gcs'),
   };
 
   return { onlyA, onlyB, both, details, sstDiff, consentModeDiff };
-}
-
-// ── HAR Export ────────────────────────────────────────────────────────────────
-
-function buildHAR(collector, pageUrl, label) {
-  const requests = collector.getAll();
-  const entries = requests.map(r => ({
-    startedDateTime: new Date(r.startTime).toISOString(),
-    time: r.endTime ? r.endTime - r.startTime : 0,
-    request: {
-      method: r.method,
-      url: r.url,
-      httpVersion: 'HTTP/1.1',
-      headers: Object.entries(r.headers || {}).map(([name, value]) => ({ name, value })),
-      queryString: (() => {
-        try { return [...new URL(r.url).searchParams].map(([name, value]) => ({ name, value })); }
-        catch { return []; }
-      })(),
-      cookies: [],
-      headersSize: -1,
-      bodySize: r.postData ? r.postData.length : 0,
-      ...(r.postData ? { postData: { mimeType: 'application/x-www-form-urlencoded', text: r.postData } } : {}),
-    },
-    response: {
-      status: r.status || 0,
-      statusText: '',
-      httpVersion: 'HTTP/1.1',
-      headers: Object.entries(r.responseHeaders || {}).map(([name, value]) => ({ name, value })),
-      cookies: [],
-      content: { size: 0, mimeType: '' },
-      redirectURL: '',
-      headersSize: -1,
-      bodySize: -1,
-    },
-    cache: {},
-    timings: { send: 0, wait: r.endTime ? r.endTime - r.startTime : 0, receive: 0 },
-    _phase: r.phase,
-  }));
-
-  return {
-    log: {
-      version: '1.2',
-      creator: { name: 'compare.js', version: '1.0' },
-      pages: [{
-        startedDateTime: entries.length > 0 ? entries[0].startedDateTime : new Date().toISOString(),
-        id: 'page_1',
-        title: `${label}: ${pageUrl}`,
-        pageTimings: {},
-      }],
-      entries,
-    },
-  };
 }
 
 // ── Report Generation ─────────────────────────────────────────────────────────
@@ -424,14 +337,15 @@ function buildHAR(collector, pageUrl, label) {
 function generateCompareReport(analysisA, analysisB, diff, meta) {
   const lines = [];
   const ln = (s = '') => lines.push(s);
+  const httpNote = (status) => status >= 400 ? ` (⚠ HTTP ${status})` : '';
 
   ln(`# Tracking-Vergleich: ${meta.labelA} vs. ${meta.labelB}`);
   ln();
   ln(`| | Details |`);
   ln(`|---|---|`);
   ln(`| Datum | ${meta.timestamp ?? new Date().toISOString().replace('T', ' ').slice(0, 19)} |`);
-  ln(`| URL A (${meta.labelA}) | ${meta.urlA} |`);
-  ln(`| URL B (${meta.labelB}) | ${meta.urlB} |`);
+  ln(`| URL A (${meta.labelA}) | ${meta.urlA}${httpNote(meta.httpStatusA)} |`);
+  ln(`| URL B (${meta.labelB}) | ${meta.urlB}${httpNote(meta.httpStatusB)} |`);
   ln(`| Requests A | ${analysisA.requestCount.total} (${analysisA.requestCount.pre} pre / ${analysisA.requestCount.post} post) |`);
   ln(`| Requests B | ${analysisB.requestCount.total} (${analysisB.requestCount.pre} pre / ${analysisB.requestCount.post} post) |`);
   ln();
@@ -463,8 +377,8 @@ function generateCompareReport(analysisA, analysisB, diff, meta) {
   }
   ln();
 
-  // Produkt-Vergleich (Post-Consent)
-  ln(`## Tracking-Vergleich (Post-Consent)`);
+  // Beide Phasen zusammen: Container laden oft schon vor dem Consent und fehlten sonst.
+  ln(`## Tracking-Vergleich (gesamt)`);
   ln();
   ln(`| Produkt | Kategorie | ${meta.labelA} | ${meta.labelB} | Status |`);
   ln(`|---------|-----------|--------|--------|--------|`);
@@ -605,10 +519,13 @@ async function measureSide(browser, url, label, postWait) {
   const page = await context.newPage();
 
   try {
-    const collector = setupRequestCollector(page);
+    const collector = await createCollector(context, 'pre-consent');
 
     console.log(`  Lade ${label}: ${url}`);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+    const load = await openPage(page, url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (load.error) throw new Error(`${label} (${url}) konnte nicht geladen werden: ${load.error}`);
+    if (load.status >= 400) console.warn(`  WARNUNG: ${label} antwortet mit HTTP ${load.status}`);
+    const since = Date.now();
 
     // Consent-Card injizieren (Button startet deaktiviert)
     const consentPromise = injectConsentCard(page, label);
@@ -623,8 +540,8 @@ async function measureSide(browser, url, label, postWait) {
     console.log(`  Warte auf Consent fuer ${label}...\n`);
     await consentPromise;
 
-    collector.setPhase('post-consent');
-    console.log(`  + ${label}: Consent bestaetigt`);
+    const clicked = collector.startPhaseAtClick('post-consent', { since });
+    console.log(`  + ${label}: Consent bestaetigt${clicked ? '' : ' (kein Klick auf der Seite erkannt, Grenze ist die Bestaetigung)'}`);
     await updateConsentCard(page, 'Sammle Daten...', '#f59e0b');
 
     console.log(`  Sammle Post-Consent-Daten (${postWait / 1000}s)...`);
@@ -632,7 +549,7 @@ async function measureSide(browser, url, label, postWait) {
     await removeConsentCard(page);
 
     console.log(`  ${label} abgeschlossen.\n`);
-    return collector;
+    return { collector, httpStatus: load.status };
   } finally {
     await context.close();
   }
@@ -647,15 +564,15 @@ async function main() {
 
   try {
     // Seite A messen (eigener Context, schliesst sich danach)
-    const collectorA = await measureSide(browser, urlA, effectiveLabelA, postConsentWait);
+    const sideA = await measureSide(browser, urlA, effectiveLabelA, postConsentWait);
 
     // Seite B messen (eigener Context, gleiches Browser-Fenster)
-    const collectorB = await measureSide(browser, urlB, effectiveLabelB, postConsentWait);
+    const sideB = await measureSide(browser, urlB, effectiveLabelB, postConsentWait);
 
     // Analyse
     console.log('  Analysiere...');
-    const analysisA = await analyzeSide(collectorA, urlA);
-    const analysisB = await analyzeSide(collectorB, urlB);
+    const analysisA = await analyzeSide(sideA.collector, urlA);
+    const analysisB = await analyzeSide(sideB.collector, urlB);
     const diff = buildDiff(analysisA, analysisB);
 
     console.log(`  Seite A: ${analysisA.requestCount.total} Requests (${analysisA.all.length} Produkte)`);
@@ -671,8 +588,8 @@ async function main() {
     const baseName = `compare-${hostSlug}-${ts}`;
 
     // HAR-Export
-    const harA = buildHAR(collectorA, urlA, effectiveLabelA);
-    const harB = buildHAR(collectorB, urlB, effectiveLabelB);
+    const harA = buildHAR(sideA.collector.getAll(), { creator: 'compare.js', title: `${effectiveLabelA}: ${urlA}` });
+    const harB = buildHAR(sideB.collector.getAll(), { creator: 'compare.js', title: `${effectiveLabelB}: ${urlB}` });
     const harFileA = `${baseName}-a.har`;
     const harFileB = `${baseName}-b.har`;
     writeFileSync(resolve(reportDir, harFileA), JSON.stringify(harA, null, 2), 'utf-8');
@@ -683,6 +600,7 @@ async function main() {
       labelA: effectiveLabelA, labelB: effectiveLabelB,
       urlA, urlB,
       harFileA, harFileB,
+      httpStatusA: sideA.httpStatus, httpStatusB: sideB.httpStatus,
     });
     const reportPath = resolve(reportDir, `${baseName}.md`);
     writeFileSync(reportPath, report, 'utf-8');
@@ -705,4 +623,4 @@ if (isMainModule) {
   });
 }
 
-export { analyzeSide, buildDiff, generateCompareReport };
+export { measureSide, analyzeSide, buildDiff, generateCompareReport };

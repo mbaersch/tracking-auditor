@@ -42,7 +42,10 @@ import {
   extractDataClientTransports,
 } from './lib/tracking-classify.js';
 import { rejectMode, directRejectSelector } from './lib/cmp.js';
-import { parseGcs, parseGcd } from './pii-lib/ga4.js';
+import { createCollector } from './lib/collector.js';
+import { consentTransition, fullyGranted, withGcs } from './lib/consent-mode.js';
+import { buildHAR } from './lib/har.js';
+import { openPage } from './lib/page-load.js';
 import { parseOpenAiRequest, isOpenAiSdkHost } from './pii-lib/openai.js';
 import {
   newServiceMap, collectServiceRecords, formatServiceTable, enhancedConversionsFrom, remarketingFrom,
@@ -597,7 +600,7 @@ function analyzeEcommerceProducts(ecomSteps) {
     }
 
     const events = step.dataLayerDiff.map(dataLayerEventName).filter(Boolean);
-    stepProducts.push({ name: step.name, products, events, format, formatPath });
+    stepProducts.push({ name: step.name, problem: step.problem, products, events, format, formatPath });
   }
 
   // Determine primary format
@@ -632,7 +635,8 @@ function analyzeEcommerceProducts(ecomSteps) {
       step.events.some(a => a.toLowerCase() === e.toLowerCase())
     );
 
-    if (!hasExpected) {
+    // Ein nicht ausgefuehrter Schritt sagt nichts ueber das Tracking der Website.
+    if (!hasExpected && !step.problem) {
       missingEvents.push({ step: step.name, expected });
     }
   }
@@ -777,37 +781,18 @@ async function deregisterServiceWorkers(page) {
 }
 
 /**
- * Set up request collection on a page. Returns a getter function for collected URLs.
- * When phase is provided, each request is tagged for HAR export.
+ * Ordnet die Requests einer Phase den bekannten Trackern zu, direkt und getunnelt
+ * (Stape, eigene Domain). `classified` sind nur die direkten Third-Party-Treffer.
  */
-// target: Page oder BrowserContext. Am Context landen auch Requests aus neu geoeffneten Tabs.
-function setupRequestCollector(target, phase = 'unknown') {
-  const requests = [];
-  target.on('request', (req) => {
-    requests.push({
-      url: req.url(),
-      method: req.method(),
-      headers: req.headers(),
-      postData: req.method() === 'POST' ? (req.postData() || null) : null,
-      phase,
-      startTime: Date.now(),
-    });
-  });
-  target.on('response', (resp) => {
-    const entry = requests.findLast(r => r.url === resp.url() && !r.status);
-    if (entry) {
-      entry.status = resp.status();
-      entry.responseHeaders = resp.headers();
-      entry.endTime = Date.now();
-    }
-  });
-  // Backward-compatible: calling the function returns URL array
-  const getUrls = () => requests.map(r => r.url);
-  // .full() returns enriched objects for payload analysis
-  getUrls.full = () => [...requests];
-  // .clear() resets the buffer (used for discard-and-restart patterns)
-  getUrls.clear = () => { requests.length = 0; };
-  return getUrls;
+function classifyRequests(requests, siteHost) {
+  const urls = requests.map(r => r.url);
+  const classified = urls.map(u => matchRequest(u, siteHost)).filter(Boolean);
+  const trackers = deduplicateMatches([
+    ...classified,
+    ...(noPayloadAnalysis ? [] : extractStapeMatches(requests, siteHost)),
+    ...extractFirstPartyCollectMatches(urls, siteHost),
+  ]);
+  return { urls, classified, trackers };
 }
 
 /**
@@ -817,20 +802,17 @@ function setupRequestCollector(target, phase = 'unknown') {
  * Consent-Mode- und SST-Auswertung bleiben phasenspezifisch beim Aufrufer.
  *
  * @param {object} baseline - { dataLayer, cookies, localStorage } aus der Pre-Consent-Phase
- * @returns {Promise<object>} Rohwerte + Diffs: { dataLayer, dataLayerDiff, requestUrls,
+ * @param {object[]} requests - Requests der Phase aus dem Collector
+ * @returns {Promise<object>} Rohwerte + Diffs: { dataLayer, dataLayerDiff, urls,
  *   classified, trackers, cookies, localStorage, cookiesDiff, localStorageDiff }
  */
-async function collectPostConsentState(page, context, siteHost, getRequests, baseline, noPayloadAnalysis) {
+async function collectPostConsentState(page, context, siteHost, requests, baseline) {
   const dataLayer = await collectDataLayer(page);
   const dataLayerDiff = diffDataLayer(baseline.dataLayer, dataLayer);
   console.log(`  dataLayer Diff: ${dataLayerDiff.length} neue Eintraege`);
 
-  const requestUrls = getRequests();
-  const classified = requestUrls.map(r => matchRequest(r, siteHost)).filter(Boolean);
-  const stapeMatches = noPayloadAnalysis ? [] : extractStapeMatches(getRequests.full(), siteHost);
-  const trackers = deduplicateMatches([...classified, ...stapeMatches,
-    ...extractFirstPartyCollectMatches(requestUrls, siteHost)]);
-  console.log(`  Neue Requests: ${requestUrls.length} total, ${classified.length} third-party`);
+  const { urls, classified, trackers } = classifyRequests(requests, siteHost);
+  console.log(`  Neue Requests: ${urls.length} total, ${classified.length} third-party`);
 
   const cookies = await collectCookies(context);
   const localStorage = await collectLocalStorage(page);
@@ -838,7 +820,7 @@ async function collectPostConsentState(page, context, siteHost, getRequests, bas
   const localStorageDiff = diffLocalStorage(baseline.localStorage, localStorage);
   console.log(`  Neue Cookies: ${cookiesDiff.length}, Neue localStorage Keys: ${Object.keys(localStorageDiff).length}`);
 
-  return { dataLayer, dataLayerDiff, requestUrls, classified, trackers, cookies, localStorage, cookiesDiff, localStorageDiff };
+  return { dataLayer, dataLayerDiff, urls, classified, trackers, cookies, localStorage, cookiesDiff, localStorageDiff };
 }
 
 /**
@@ -1005,21 +987,9 @@ async function detectCMP(page, library) {
  *   status: 'update_ok' | 'no_update' | 'already_granted' | 'no_consent_mode' | 'ecom_stale'
  */
 function analyzeConsentModeTransition(reportData) {
-  const withGcs = (params) => (params || []).filter(p => parseGcs(p.gcs));
-  const preGcs = withGcs(reportData.preConsent.consentMode)[0]?.gcs || null;
-  const postParams = reportData.postAccept.consentMode || [];
-
-  // Ein Update liegt vor, wenn ein Purpose neu erteilt ist. consent_update-Pings ohne gcs
-  // tragen den Zustand nur im gcd.
-  const pre = parseGcs(preGcs);
-  const granted = (state) => state === 'granted';
-  const isUpdate = (p) => {
-    const post = parseGcs(p.gcs);
-    if (post) return ['adStorage', 'analyticsStorage'].some(k => granted(post[k]) && !granted(pre?.[k]));
-    return p.event === 'consent_update' && (parseGcd(p.gcd) || []).some(x => granted(x.state));
-  };
-  const postEntry = postParams.find(isUpdate) || withGcs(postParams).at(-1) || postParams[0] || null;
-  const result = { preGcs, postGcs: postEntry?.gcs || null, postGcd: postEntry?.gcd || null, ecomGcs: [] };
+  const { pre, post, updated } = consentTransition(reportData.preConsent.consentMode, reportData.postAccept.consentMode);
+  const preGcs = withGcs(pre ? [pre] : [])[0]?.gcs || null;
+  const result = { preGcs, postGcs: post?.gcs || null, postGcd: post?.gcd || null, ecomGcs: [] };
 
   // Je E-Commerce-Schritt zaehlt ein Ping im alten Zustand, auch wenn andere aktualisiert sind.
   for (const step of reportData.ecommerce || []) {
@@ -1027,62 +997,10 @@ function analyzeConsentModeTransition(reportData) {
     if (values.length) result.ecomGcs.push({ step: step.name, gcs: values.includes(preGcs) ? preGcs : values[0] });
   }
 
-  if (!pre) return { ...result, status: 'no_consent_mode' };
-  if (granted(pre.adStorage) && granted(pre.analyticsStorage)) return { ...result, status: 'already_granted' };
-  if (!postParams.some(isUpdate)) return { ...result, status: 'no_update' };
+  if (!preGcs) return { ...result, status: 'no_consent_mode' };
+  if (fullyGranted(preGcs)) return { ...result, status: 'already_granted' };
+  if (!updated) return { ...result, status: 'no_update' };
   return { ...result, status: result.ecomGcs.some(e => e.gcs === preGcs) ? 'ecom_stale' : 'update_ok' };
-}
-
-// ── HAR Export ────────────────────────────────────────────────────────────────
-
-function buildHAR(collectors, pageUrl) {
-  const allRequests = collectors.flatMap(c => c.full());
-  const entries = allRequests.map(r => ({
-    startedDateTime: new Date(r.startTime).toISOString(),
-    time: r.endTime ? r.endTime - r.startTime : 0,
-    request: {
-      method: r.method,
-      url: r.url,
-      httpVersion: 'HTTP/1.1',
-      headers: Object.entries(r.headers || {}).map(([name, value]) => ({ name, value })),
-      queryString: (() => {
-        try { return [...new URL(r.url).searchParams].map(([name, value]) => ({ name, value })); }
-        catch { return []; }
-      })(),
-      cookies: [],
-      headersSize: -1,
-      bodySize: r.postData ? r.postData.length : 0,
-      ...(r.postData ? { postData: { mimeType: 'application/x-www-form-urlencoded', text: r.postData } } : {}),
-    },
-    response: {
-      status: r.status || 0,
-      statusText: '',
-      httpVersion: 'HTTP/1.1',
-      headers: Object.entries(r.responseHeaders || {}).map(([name, value]) => ({ name, value })),
-      cookies: [],
-      content: { size: 0, mimeType: '' },
-      redirectURL: '',
-      headersSize: -1,
-      bodySize: -1,
-    },
-    cache: {},
-    timings: { send: 0, wait: r.endTime ? r.endTime - r.startTime : 0, receive: 0 },
-    _phase: r.phase,
-  }));
-
-  return {
-    log: {
-      version: '1.2',
-      creator: { name: 'audit.js', version: '1.0' },
-      pages: [{
-        startedDateTime: entries.length > 0 ? entries[0].startedDateTime : new Date().toISOString(),
-        id: 'page_1',
-        title: `Audit: ${pageUrl}`,
-        pageTimings: {},
-      }],
-      entries,
-    },
-  };
 }
 
 // ── Report Generation ─────────────────────────────────────────────────────────
@@ -1582,6 +1500,10 @@ function formatProductAnalysis(analysis) {
 function generateTLDR(data) {
   let md = '## Zusammenfassung\n\n';
 
+  if (data.loadProblem) {
+    md += `**⚠ Die Seite antwortete mit ${data.loadProblem}.** Gemessen wurde moeglicherweise eine Fehler- oder Sperrseite.\n\n`;
+  }
+
   // Consent Mode parameters
   const preGcs = data.preConsent.consentMode?.find(p => p.gcs !== '-') || data.preConsent.consentMode?.[0];
   const cmtForSummary = data.consentModeTransition;
@@ -1628,7 +1550,7 @@ function generateTLDR(data) {
   }
 
   if (data.postReject.skipped) {
-    md += `**⚠ Post-Reject nicht geprueft:** Die CMP bietet keine Ablehnung an (${REJECT_SKIP_REASONS[data.postReject.skipped]})\n\n`;
+    md += `**⚠ Post-Reject nicht geprueft:** ${rejectSkipReason(data.postReject)}\n\n`;
   }
 
   // Tracker overview across all phases
@@ -1759,9 +1681,16 @@ const REJECT_SKIP_REASONS = {
   manual: 'im Audit manuell bestaetigt',
 };
 
-/** Report-Abschnitt, wenn es mangels Ablehnen-Option keine Post-Reject-Messung gibt. */
+function rejectSkipReason({ skipped, loadProblem }, cmpName = '') {
+  if (skipped === 'load') return `Die Seite wurde im zweiten Browser nicht geladen (${loadProblem})`;
+  return `Die CMP bietet keine Ablehnung an (${cmpName ? `${cmpName}, ` : ''}${REJECT_SKIP_REASONS[skipped]})`;
+}
+
+/** Report-Abschnitt, wenn es keine Post-Reject-Messung gibt. */
 function formatRejectSkipped(data) {
-  return `**Nicht geprueft:** Die CMP bietet keine Ablehnung an (${data.cmpName}, ${REJECT_SKIP_REASONS[data.postReject.skipped]}). `
+  const reason = rejectSkipReason(data.postReject, data.cmpName);
+  if (data.postReject.skipped === 'load') return `**Nicht geprueft:** ${reason}. Den Audit wiederholen.\n\n`;
+  return `**Nicht geprueft:** ${reason}. `
     + 'Ein Verhalten nach Reject gibt es deshalb nicht; was ohne Einwilligung feuert, steht im Abschnitt Pre-Consent.\n\n';
 }
 
@@ -1946,13 +1875,14 @@ function generateReport(data) {
         .map(t => `${t.product || t.vendor} (${t.hostnames.join(', ')})`)
         .join(', ') || '-';
       const newCookies = step.cookiesDiff.map(c => c.name).join(', ') || '-';
-      md += `| ${step.name} | ${dlEvents} | ${trackingReqs} | ${newCookies} |\n`;
+      md += `| ${step.name}${step.problem ? ' ⚠️' : ''} | ${dlEvents} | ${trackingReqs} | ${newCookies} |\n`;
     }
     md += '\n';
 
     // Detail per step
     for (const step of data.ecommerce) {
       md += `### ${step.name}\n\n`;
+      if (step.problem) md += `**⚠ Schritt nicht ausgefuehrt:** ${step.problem}\n\n`;
 
       md += '#### dataLayer (Diff)\n\n';
       md += formatDataLayer(step.dataLayerDiff);
@@ -1981,26 +1911,28 @@ function generateReport(data) {
 
 // ── E-Commerce Step Data Collection ──────────────────────────────────────────
 
+const ecomPhase = (step) => `ecom-${step.name}`;
+
+/** Grund, warum die Seite nicht (richtig) geladen wurde, sonst null. */
+function loadProblem({ error, status }) {
+  return status >= 400 ? `HTTP ${status}` : error;
+}
+
 /**
  * Collect tracking data for a single E-Commerce step.
  * Used by both automatic and interactive E-Commerce modes.
  */
-// getStepRequests muss VOR Navigation/Prompt des Schritts gestartet sein, sonst fehlen die Hits beim Seitenladen.
-async function collectEcomStepData(page, context, step, getStepRequests, prevCookies, prevLocalStorage, prevDataLayer, siteHost) {
+// Die Phase des Schritts muss VOR Navigation/Prompt gesetzt sein, sonst fehlen die Hits beim Seitenladen.
+async function collectEcomStepData(page, context, step, collector, prevCookies, prevLocalStorage, prevDataLayer, siteHost) {
   await waitForSettle(page, 3000);
 
   const stepDataLayer = await collectDataLayer(page);
   const stepBaseline = step.type === 'navigate' ? [] : prevDataLayer;
   const stepDataLayerDiff = diffDataLayer(stepBaseline, stepDataLayer);
 
-  const stepRequestUrls = getStepRequests();
-  const stepFullRequests = getStepRequests.full();
-  const stepClassified = stepRequestUrls.map(r => matchRequest(r, siteHost)).filter(Boolean);
-  const stepStapeMatches = noPayloadAnalysis ? [] : extractStapeMatches(stepFullRequests, siteHost);
-  const stepTrackers = deduplicateMatches([...stepClassified, ...stepStapeMatches,
-    ...extractFirstPartyCollectMatches(stepRequestUrls, siteHost)]);
-
-  const stepConsentMode = extractConsentModeParams(stepRequestUrls);
+  const stepFullRequests = collector.getByPhase(ecomPhase(step));
+  const { urls, classified: stepClassified, trackers: stepTrackers } = classifyRequests(stepFullRequests, siteHost);
+  const stepConsentMode = extractConsentModeParams(urls);
 
   const stepCookies = await collectCookies(context);
   const stepLocalStorage = await collectLocalStorage(page);
@@ -2041,7 +1973,6 @@ if (isMainModule) (async () => {
 
   const library = loadLibrary();
   const siteHost = url;
-  const harCollectors = []; // all request collectors for HAR export
 
   // ── Phase 0: CMP Detection ─────────────────────────────────────────────────
 
@@ -2070,26 +2001,29 @@ if (isMainModule) (async () => {
   if (presetCookies.length) await context1.addCookies(presetCookies.map(c => ({ ...c, url })));
   let page1 = await context1.newPage();
 
-  let getPreRequests = setupRequestCollector(page1, 'pre-consent');
-  harCollectors.push(getPreRequests);
+  const collector1 = await createCollector(context1, 'pre-consent');
+  let collector2 = null;
 
-  // Requests neuer Tabs erfassen die E-Commerce-Collectors am Context; hier nur das Log.
+  // Requests neuer Tabs erfasst der Collector am Context; hier nur das Log.
   context1.on('page', (newPage) => {
     console.log(`  Neuer Tab geoeffnet (${newPage.url() || 'wird geladen...'})`);
   });
 
-  let getPreResponseBodies = setupResponseBodyCollector(page1, siteHost);
+  const getResponseBodies = setupResponseBodyCollector(page1, siteHost);
   let getCSPViolations1 = () => [];
   if (!noPayloadAnalysis) {
     getCSPViolations1 = await setupCSPViolationCollector(page1);
   }
 
-  try {
-    await page1.goto(url, { waitUntil: 'networkidle', timeout: 20000 });
-  } catch {
-    // networkidle timeout — page is still loading but DOM is ready enough
-    console.log('  networkidle Timeout, fahre fort...');
+  const load1 = await openPage(page1, url);
+  if (load1.error) {
+    console.error(`\nFEHLER: ${url} konnte nicht geladen werden: ${load1.error}`);
+    await browser1.close();
+    process.exitCode = 1;
+    return;
   }
+  if (loadProblem(load1)) console.warn(`  WARNUNG: Die Seite antwortet mit HTTP ${load1.status}`);
+  if (load1.timedOut) console.log('  networkidle Timeout, fahre fort...');
   await showStatusBar(page1, 'Phase 0', 'CMP-Erkennung...');
   await waitForSettle(page1, 3000);
 
@@ -2116,6 +2050,7 @@ if (isMainModule) (async () => {
     project,
     url,
     cmpName: cmp ? cmp.name : '(manuell)',
+    loadProblem: loadProblem(load1),
     serviceWorkers: [],
     disabledSW: disableSW,
     preConsent: {},
@@ -2152,14 +2087,7 @@ if (isMainModule) (async () => {
   const preDataLayer = await collectDataLayer(page1);
   console.log(`  dataLayer: ${preDataLayer.length} Eintraege`);
 
-  // Network requests
-  const preRequestUrls = getPreRequests();
-  const preClassified = preRequestUrls.map(r => matchRequest(r, siteHost)).filter(Boolean);
-  const preStapeMatches = noPayloadAnalysis ? [] : extractStapeMatches(getPreRequests.full(), siteHost);
-  const preTrackers = deduplicateMatches([...preClassified, ...preStapeMatches,
-    ...extractFirstPartyCollectMatches(preRequestUrls, siteHost)]);
-  console.log(`  Requests: ${preRequestUrls.length} total, ${preClassified.length} third-party`);
-  await updateStatusBar(page1, 'Phase 1', `Pre-Consent – CMP: ${cmpLabel}`, `DL: ${preDataLayer.length} | 3P: ${preClassified.length}`);
+  await updateStatusBar(page1, 'Phase 1', `Pre-Consent – CMP: ${cmpLabel}`, `DL: ${preDataLayer.length} | Requests: ${collector1.getAll().length}`);
 
   // Cookies & localStorage
   const preCookies = await collectCookies(context1);
@@ -2177,43 +2105,21 @@ if (isMainModule) (async () => {
     }
   }
 
-  // Consent Mode params
-  const preConsentMode = extractConsentModeParams(preRequestUrls);
-
-  reportData.preConsent = {
-    dataLayer: preDataLayer,
-    trackers: preTrackers,
-    consentMode: preConsentMode,
-    uetConsent: extractUetConsentParams(preRequestUrls),
-    cookies: preCookies,
-    localStorage: preLocalStorage,
-  };
-
-  // SST detection from pre-consent requests
-  const preSSTUrls = detectSSTFromUrls(preRequestUrls, siteHost);
-  const preResponseBodies = await getPreResponseBodies();
-
-  // Deep Analysis: Phase 1
-  if (!noPayloadAnalysis) {
-    const preFullRequests = getPreRequests.full();
-    await analyzeRequestPayloads(preFullRequests, preCookies, siteHost, reportData.deepAnalysis);
-  }
+  // Requests bis zum Accept-Klick gehoeren noch zu Pre-Consent, ihre Auswertung folgt danach.
+  const consentSince = Date.now();
 
   // ── Phase 2: Post-Accept (same browser) ─────────────────────────────────────
 
   console.log('\nPhase 2: Post-Accept...');
   await updateStatusBar(page1, 'Phase 2', 'Post-Accept – klicke Accept...', '');
 
-  // Clear request collector and set up fresh one for this phase
-  const getPostAcceptRequests = setupRequestCollector(page1, 'post-accept');
-  harCollectors.push(getPostAcceptRequests);
-  const getPostAcceptResponseBodies = setupResponseBodyCollector(page1, siteHost);
-
   // Click accept – auto-click if CMP known (and not overridden), otherwise manual consent card
   let acceptClicked = false;
+  let acceptTried; // Beginn des letzten automatischen Klickversuchs, Ersatz fuer einen nicht gemeldeten Klick
   if (cmp && !manualOverride) {
     try {
       await page1.locator(cmp.accept).first().waitFor({ state: 'visible', timeout: 5000 });
+      acceptTried = Date.now();
       await page1.locator(cmp.accept).first().click({ timeout: 10000 });
       acceptClicked = true;
       console.log('  Accept-Button geklickt');
@@ -2224,6 +2130,7 @@ if (isMainModule) (async () => {
       await page1.evaluate(() => window.scrollBy(0, 400));
       await page1.waitForTimeout(2000);
       try {
+        acceptTried = Date.now();
         await page1.locator(cmp.accept).first().click({ timeout: 5000 });
         acceptClicked = true;
         console.log('  Accept-Button nach Scroll geklickt');
@@ -2235,23 +2142,44 @@ if (isMainModule) (async () => {
     console.log('  Accept manuell – zeige Consent-Card...');
     await updateStatusBar(page1, 'Phase 2', 'Warte auf manuellen Accept...', '');
     await showConsentCard(page1, 'ACCEPT');
+    acceptTried = Date.now();
     await removeConsentCard(page1);
     acceptClicked = true;
     console.log('  Accept manuell bestaetigt');
+  }
+
+  if (!collector1.startPhaseAtClick('post-accept', { since: consentSince, fallback: acceptTried })) {
+    console.log('  Kein Klick auf der Seite erkannt – Post-Accept beginnt mit der Bestaetigung');
+  }
+
+  const preRequests = collector1.getByPhase('pre-consent');
+  const pre = classifyRequests(preRequests, siteHost);
+  console.log(`  Requests vor dem Accept-Klick: ${pre.urls.length} total, ${pre.classified.length} third-party`);
+  reportData.preConsent = {
+    dataLayer: preDataLayer,
+    trackers: pre.trackers,
+    consentMode: extractConsentModeParams(pre.urls),
+    uetConsent: extractUetConsentParams(pre.urls),
+    cookies: preCookies,
+    localStorage: preLocalStorage,
+  };
+  const preSSTUrls = detectSSTFromUrls(pre.urls, siteHost);
+  if (!noPayloadAnalysis) {
+    await analyzeRequestPayloads(preRequests, preCookies, siteHost, reportData.deepAnalysis);
   }
 
   await waitForSettle(page1, 3000);
 
   // Post-Accept-Zustand einsammeln (dataLayer-, Tracker-, Cookie-/localStorage-Diff);
   // Consent-Mode- und SST-Auswertung folgen phasenspezifisch weiter unten.
+  const postAcceptRequests = collector1.getByPhase('post-accept');
   const postAccept = await collectPostConsentState(
-    page1, context1, siteHost, getPostAcceptRequests,
+    page1, context1, siteHost, postAcceptRequests,
     { dataLayer: preDataLayer, cookies: preCookies, localStorage: preLocalStorage },
-    noPayloadAnalysis,
   );
   const postAcceptDataLayer = postAccept.dataLayer;
   const postAcceptDataLayerDiff = postAccept.dataLayerDiff;
-  const postAcceptRequestUrls = postAccept.requestUrls;
+  const postAcceptRequestUrls = postAccept.urls;
   const postAcceptTrackers = postAccept.trackers;
   const postAcceptCookies = postAccept.cookies;
   const postAcceptLocalStorage = postAccept.localStorage;
@@ -2277,16 +2205,14 @@ if (isMainModule) (async () => {
   // SST-Erkennung einspeisen -- sonst fehlen getunnelte Container/Measurement-IDs in
   // reportData.sst (sie tauchten bisher nur in der Deep-Analysis auf). Spiegelt compare.js/analyzeSide.
   const stapeDecoded = noPayloadAnalysis ? [] :
-    extractStapeFindings([...getPreRequests.full(), ...getPostAcceptRequests.full()]).decodedRequests;
+    extractStapeFindings([...preRequests, ...postAcceptRequests]).decodedRequests;
   const stapeSSTUrls = stapeDecoded.length > 0
     ? detectSSTFromStape(stapeDecoded, siteHost)
     : null;
   reportData.sst = mergeSST(preSSTUrls, postAcceptSSTUrls, stapeSSTUrls);
 
   // Response body analysis for custom loaders
-  const postAcceptResponseBodies = await getPostAcceptResponseBodies();
-  const allResponseBodies = [...preResponseBodies, ...postAcceptResponseBodies];
-  const sstBodies = detectSSTFromResponseBodies(allResponseBodies);
+  const sstBodies = detectSSTFromResponseBodies(await getResponseBodies());
   reportData.sst.customLoaders = sstBodies;
 
   if (hasSSTDetected(reportData.sst)) {
@@ -2297,8 +2223,7 @@ if (isMainModule) (async () => {
 
   // Deep Analysis: Phase 2
   if (!noPayloadAnalysis) {
-    const postAcceptFullRequests = getPostAcceptRequests.full();
-    await analyzeRequestPayloads(postAcceptFullRequests, postAcceptCookies, siteHost, reportData.deepAnalysis);
+    await analyzeRequestPayloads(postAcceptRequests, postAcceptCookies, siteHost, reportData.deepAnalysis);
   }
 
   // ── Phase 3: E-Commerce (same browser, --category or --ecom) ────────────────
@@ -2353,9 +2278,8 @@ if (isMainModule) (async () => {
             page1.on('load', onLoadStatusBar);
           }
 
-          // Collectors starten VOR dem Klick
-          const getStepRequests = setupRequestCollector(context1, `ecom-${step.name}`);
-          harCollectors.push(getStepRequests);
+          // Phase und dataLayer-Capture beginnen VOR dem Klick
+          collector1.setPhase(ecomPhase(step));
           const urlBeforeClick = page1.url();
 
           // dataLayer-Capture: Monkey-Patch fängt DL-Pushes ab und schickt sie
@@ -2401,11 +2325,9 @@ if (isMainModule) (async () => {
             ? [...dlCapture, ...dlAfterSettle]
             : diffDataLayer(prevDataLayer, dlAfterSettle);
 
-          const stepRequestUrls = getStepRequests();
-          const stepClassified = stepRequestUrls.map(r => matchRequest(r, siteHost)).filter(Boolean);
-          const stepTrackers = deduplicateMatches([...stepClassified,
-            ...extractFirstPartyCollectMatches(stepRequestUrls, siteHost)]);
-          const stepConsentMode = extractConsentModeParams(stepRequestUrls);
+          const stepRequests = collector1.getByPhase(ecomPhase(step));
+          const { urls, classified: stepClassified, trackers: stepTrackers } = classifyRequests(stepRequests, siteHost);
+          const stepConsentMode = extractConsentModeParams(urls);
 
           const stepCookies = await collectCookies(context1);
           const stepLocalStorage = await collectLocalStorage(page1);
@@ -2425,8 +2347,7 @@ if (isMainModule) (async () => {
 
           // Deep Analysis: E-Commerce Click-Step
           if (!noPayloadAnalysis) {
-            const stepFullRequests = getStepRequests.full();
-            await analyzeRequestPayloads(stepFullRequests, stepCookies, siteHost, reportData.deepAnalysis);
+            await analyzeRequestPayloads(stepRequests, stepCookies, siteHost, reportData.deepAnalysis);
           }
 
           prevCookies = stepCookies;
@@ -2435,8 +2356,7 @@ if (isMainModule) (async () => {
 
         } else {
           // ── Navigate-Steps: User navigiert, dann bestätigt ──
-          const getStepRequests = setupRequestCollector(context1, `ecom-${step.name}`);
-          harCollectors.push(getStepRequests);
+          collector1.setPhase(ecomPhase(step));
           const { action, page: navPage } = await showEcomStepPrompt(page1, step.name, i + 1, interactiveSteps.length, {}, context1);
           if (action === 'done') {
             console.log(`  Audit abgeschlossen nach Schritt ${i} von ${interactiveSteps.length}`);
@@ -2451,7 +2371,7 @@ if (isMainModule) (async () => {
 
           console.log(`  Schritt: ${step.name} (interaktiv)...`);
 
-          const result = await collectEcomStepData(page1, context1, step, getStepRequests, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
+          const result = await collectEcomStepData(page1, context1, step, collector1, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
 
           console.log(`    dataLayer Diff: ${result.data.dataLayerDiff.length}, Requests: ${result.stepClassified.length} 3P, Cookies: +${result.data.cookiesDiff.length}`);
 
@@ -2489,27 +2409,27 @@ if (isMainModule) (async () => {
           continue;
         }
 
-        const getStepRequests = setupRequestCollector(context1, `ecom-${step.name}`);
-        harCollectors.push(getStepRequests);
+        collector1.setPhase(ecomPhase(step));
+        let problem = null;
 
         if (step.type === 'navigate') {
           console.log(`    → ${step.value}`);
-          try {
-            await page1.goto(step.value, { waitUntil: 'networkidle', timeout: 20000 });
-          } catch { /* networkidle timeout, continue */ }
+          problem = loadProblem(await openPage(page1, step.value));
+          if (problem) console.error(`    FEHLER: Seite nicht geladen: ${problem}`);
         } else if (step.type === 'click') {
           try {
             await page1.locator(step.value).first().click({ timeout: 10000 });
           } catch (err) {
-            console.error(`    FEHLER: Klick auf "${step.value}" fehlgeschlagen: ${err.message}`);
+            problem = `Klick auf ${step.value} fehlgeschlagen`;
+            console.error(`    FEHLER: ${problem}: ${err.message}`);
           }
         }
 
-        const result = await collectEcomStepData(page1, context1, step, getStepRequests, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
+        const result = await collectEcomStepData(page1, context1, step, collector1, prevCookies, prevLocalStorage, prevDataLayer, siteHost);
 
         console.log(`    dataLayer Diff: ${result.data.dataLayerDiff.length}, Requests: ${result.stepClassified.length} 3P, Cookies: +${result.data.cookiesDiff.length}`);
 
-        reportData.ecommerce.push(result.data);
+        reportData.ecommerce.push({ ...result.data, problem });
 
         // Deep Analysis: E-Commerce Step
         if (!noPayloadAnalysis && result.stepFullRequests) {
@@ -2538,8 +2458,10 @@ if (isMainModule) (async () => {
   console.log('\nPhase 4: Post-Reject...');
 
   const rejectBy = manualOverride ? 'manual' : rejectMode(cmp);
-  // Grund, warum es keine Post-Reject-Messung gibt: 'library' (acceptOnly) oder 'manual' (in der Consent-Card bestaetigt)
+  // Grund, warum es keine Post-Reject-Messung gibt: 'library' (acceptOnly), 'manual' (in der Consent-Card
+  // bestaetigt) oder 'load' (Seite im zweiten Browser nicht geladen, Details in rejectLoadProblem)
   let rejectSkipped = rejectBy === 'none' ? 'library' : null;
+  let rejectLoadProblem = null;
   let getCSPViolations2 = () => [];
 
   if (rejectSkipped) {
@@ -2555,32 +2477,34 @@ if (isMainModule) (async () => {
     const page2 = await context2.newPage();
 
     // Pre-consent baseline in fresh browser
-    const getRejectPreRequests = setupRequestCollector(page2, 'reject-pre');
-    harCollectors.push(getRejectPreRequests);
+    collector2 = await createCollector(context2, 'reject-pre');
     if (!noPayloadAnalysis) {
       getCSPViolations2 = await setupCSPViolationCollector(page2);
     }
 
-    try {
-      await page2.goto(url, { waitUntil: 'networkidle', timeout: 20000 });
-    } catch {
-      console.log('  networkidle Timeout, fahre fort...');
+    const load2 = await openPage(page2, url);
+    if (load2.timedOut) console.log('  networkidle Timeout, fahre fort...');
+    // Antwortet die Seite schon in Phase 1 mit einem Fehlerstatus, ist das ihr Normalzustand.
+    rejectLoadProblem = load2.error || !reportData.loadProblem ? loadProblem(load2) : null;
+    if (rejectLoadProblem) {
+      rejectSkipped = 'load';
+      console.error(`  FEHLER: Seite im zweiten Browser nicht geladen: ${rejectLoadProblem} – Post-Reject entfaellt`);
+    } else {
+      await showStatusBar(page2, 'Phase 4', 'Post-Reject – Neuer Browser, sammle Baseline...');
+      await waitForSettle(page2, 3000);
     }
-    await showStatusBar(page2, 'Phase 4', 'Post-Reject – Neuer Browser, sammle Baseline...');
-    await waitForSettle(page2, 3000);
 
     const rejectPreDataLayer = await collectDataLayer(page2);
     const rejectPreCookies = await collectCookies(context2);
     const rejectPreLocalStorage = await collectLocalStorage(page2);
 
-    // Set up fresh collector for post-reject
-    const getRejectPostRequests = setupRequestCollector(page2, 'post-reject');
-    harCollectors.push(getRejectPostRequests);
+    const rejectSince = Date.now();
 
     // Click reject – auto-click if CMP known (and not overridden), otherwise manual consent card
     let rejectClicked = false;
+    let rejectTried; // wie acceptTried
 
-    if (rejectBy === 'auto') {
+    if (rejectBy === 'auto' && !rejectSkipped) {
       // Scroll-Retry: CMP-Banner muss sichtbar sein vor Reject-Klick
       const directSelector = directRejectSelector(cmp);
       const rejectFirstSelector = cmp.rejectSteps?.[0] || directSelector;
@@ -2596,6 +2520,7 @@ if (isMainModule) (async () => {
       await updateStatusBar(page2, 'Phase 4', 'Post-Reject – klicke Reject...', '');
       if (directSelector) {
         try {
+          rejectTried = Date.now();
           await page2.locator(directSelector).first().click({ timeout: 5000 });
           rejectClicked = true;
           console.log('  Reject-Button geklickt');
@@ -2612,6 +2537,7 @@ if (isMainModule) (async () => {
           await page2.locator(cmp.rejectSteps[0]).first().click({ timeout: 5000 });
           console.log(`  Step 1 geklickt (${cmp.rejectSteps[0]})`);
           await page2.waitForTimeout(2000);
+          rejectTried = Date.now();
           await page2.locator(cmp.rejectSteps[1]).first().click({ timeout: 5000 });
           rejectClicked = true;
           console.log(`  Step 2 geklickt (${cmp.rejectSteps[1]})`);
@@ -2621,10 +2547,11 @@ if (isMainModule) (async () => {
       }
     }
 
-    if (!rejectClicked) {
+    if (!rejectClicked && !rejectSkipped) {
       console.log('  Reject manuell – zeige Consent-Card...');
       await updateStatusBar(page2, 'Phase 4', 'Warte auf manuellen Reject...', '');
       const answer = await showConsentCard(page2, 'REJECT');
+      rejectTried = Date.now();
       await removeConsentCard(page2);
       if (answer === 'none') {
         rejectSkipped = 'manual';
@@ -2635,25 +2562,28 @@ if (isMainModule) (async () => {
     }
 
     if (!rejectSkipped) {
+      if (!collector2.startPhaseAtClick('post-reject', { since: rejectSince, fallback: rejectTried })) {
+        console.log('  Kein Klick auf der Seite erkannt – Post-Reject beginnt mit der Bestaetigung');
+      }
       await waitForSettle(page2, 3000);
+      const postRejectRequests = collector2.getByPhase('post-reject');
 
       // Post-Reject-Zustand einsammeln (identische Sammel-Logik wie Post-Accept).
       const postReject = await collectPostConsentState(
-        page2, context2, siteHost, getRejectPostRequests,
+        page2, context2, siteHost, postRejectRequests,
         { dataLayer: rejectPreDataLayer, cookies: rejectPreCookies, localStorage: rejectPreLocalStorage },
-        noPayloadAnalysis,
       );
       reportData.postReject = {
         dataLayerDiff: postReject.dataLayerDiff,
         trackers: postReject.trackers,
-        uetConsent: extractUetConsentParams(postReject.requestUrls),
+        uetConsent: extractUetConsentParams(postReject.urls),
         cookiesDiff: postReject.cookiesDiff,
         localStorageDiff: postReject.localStorageDiff,
       };
 
       // Deep Analysis: Phase 4
       if (!noPayloadAnalysis) {
-        const rejectFullRequests = getRejectPostRequests.full();
+        const rejectFullRequests = postRejectRequests;
         await analyzeRequestPayloads(rejectFullRequests, postReject.cookies, siteHost, reportData.deepAnalysis);
       }
 
@@ -2666,7 +2596,7 @@ if (isMainModule) (async () => {
 
   if (rejectSkipped) {
     reportData.postReject = {
-      skipped: rejectSkipped, dataLayerDiff: [], trackers: [], uetConsent: [], cookiesDiff: [], localStorageDiff: {},
+      skipped: rejectSkipped, loadProblem: rejectLoadProblem, dataLayerDiff: [], trackers: [], uetConsent: [], cookiesDiff: [], localStorageDiff: {},
     };
   }
 
@@ -2772,7 +2702,9 @@ if (isMainModule) (async () => {
   // HAR-Export (optional)
   let harFile = null;
   if (exportHAR) {
-    const har = buildHAR(harCollectors, url);
+    const har = buildHAR([...collector1.getAll(), ...(collector2?.getAll() ?? [])], {
+      creator: 'audit.js', title: `Audit: ${url}`,
+    });
     harFile = resolve(reportDir, `audit-${hostSlug}-${timestamp}.har`);
     writeFileSync(harFile, JSON.stringify(har, null, 2), 'utf-8');
   }

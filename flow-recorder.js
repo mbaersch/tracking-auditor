@@ -29,6 +29,8 @@
  */
 
 import { chromium } from './lib/playwright.js';
+import { createCollector } from './lib/collector.js';
+import { openPage } from './lib/page-load.js';
 import { writeFileSync, existsSync, mkdirSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -67,39 +69,15 @@ const PHASES = [
   { id: 'address', label: 'Adresse eingegeben' },
 ];
 
-// ── Request Collector (mit Phasen-Stempel) ────────────────────────────────────
-
-function setupRequestCollector(page) {
-  const requests = [];
-  let currentPhase = 'start';
-  const reached = new Set(['start']);
-
-  page.on('request', (req) => {
-    requests.push({
-      url: req.url(),
-      method: req.method(),
-      postData: (() => { try { return req.postData() || null; } catch { return null; } })(),
-      phase: currentPhase,
-      startTime: Date.now(),
-    });
-  });
-
-  return {
-    getAll: () => [...requests],
-    setPhase: (phase) => { currentPhase = phase; reached.add(phase); },
-    getReached: () => [...reached],
-  };
-}
-
 // ── Overlay: Phasen-Steuerung ─────────────────────────────────────────────────
 
 // Exposed-Functions EINMAL registrieren (persistieren ueber Navigationen hinweg;
 // erneutes exposeFunction wuerde werfen). Liefert das Finish-Promise.
-async function exposeFlowControls(page, collector) {
+async function exposeFlowControls(page, onPhase) {
   let resolveFinish;
   const finishPromise = new Promise((r) => { resolveFinish = r; });
   await page.exposeFunction('__flowSetPhase', (phaseId) => {
-    collector.setPhase(phaseId);
+    onPhase(phaseId);
     console.log(`  Phase -> ${phaseId}`);
   });
   await page.exposeFunction('__flowFinish', () => resolveFinish(Date.now()));
@@ -223,15 +201,21 @@ async function main() {
   });
   const page = await context.newPage();
 
-  const collector = setupRequestCollector(page);
+  const collector = await createCollector(context, 'start');
+  const phasesReached = new Set(['start']);
   const overlayMeta = { label, host };
 
   try {
     // Reihenfolge wichtig: Controls exposen + Overlay-InitScript setzen VOR goto,
     // damit das Overlay schon beim ersten Load erscheint und ueber Navigationen bleibt.
-    const { finishPromise } = await exposeFlowControls(page, collector);
+    const { finishPromise } = await exposeFlowControls(page, (phase) => {
+      collector.setPhase(phase);
+      phasesReached.add(phase);
+    });
     await installOverlay(page, overlayMeta);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+    const load = await openPage(page, url, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    if (load.error) throw new Error(`${url} konnte nicht geladen werden: ${load.error}`);
+    if (load.status >= 400) console.warn(`  WARNUNG: Die Seite antwortet mit HTTP ${load.status}`);
 
     await finishPromise;
     console.log(`\n  Aufnahme beendet — analysiere...`);
@@ -246,7 +230,7 @@ async function main() {
 
   const meta = {
     url, label, project, timestamp: ts,
-    host, source: 'live', phasesReached: collector.getReached(),
+    host, source: 'live', phasesReached: [...phasesReached],
     harFile, snapshotFile, reportFile,
   };
 

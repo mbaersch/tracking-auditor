@@ -44,6 +44,7 @@ cmp-library.json  Datenbank bekannter CMP-Selektoren (accept/reject, ~123 CMPs)
 tracking-vendors.json  Datenbank bekannter Tracking-Produkte (Scripts, Endpoints, Domains)
 test/             Tests (node --test) mit Report-Baselines, Browser-Test unter test/browser/
 test-pages/       Testseiten mit statischem Server (z.B. CSP-Testseite)
+lib/              Gemeinsame Module: Request-Collector, Klassifizierung, Consent Mode, HAR-Export
 reports/          Ablageort fuer generierte Reports (lokal, nicht im Repo)
 ```
 
@@ -155,7 +156,7 @@ Wenn die CMP-Auto-Erkennung fehlschlaegt oder per Skip-Button uebersprungen wird
 
 ![Consent Card fuer manuelle Consent-Bestaetigung](images/consent-card.png)
 
-Die Card fordert zum manuellen Akzeptieren/Ablehnen auf der Seite auf. Nach dem Klick auf den CMP-Button wird per "Cookies akzeptiert" bzw. "Cookies abgelehnt" bestaetigt und der Audit laeuft weiter. Bietet der Banner keine Ablehnung an, im Reject-Schritt **Keine Ablehnung möglich** waehlen: Post-Reject wird dann nicht ausgewertet und im Report so ausgewiesen. Es findet kein CMP-Lernprozess statt -- dafuer gibt es `learn.js`.
+Die Card fordert zum manuellen Akzeptieren/Ablehnen auf der Seite auf. Nach dem Klick auf den CMP-Button wird per "Cookies akzeptiert" bzw. "Cookies abgelehnt" bestaetigt und der Audit laeuft weiter. Bietet der Banner keine Ablehnung an, im Reject-Schritt **Keine Ablehnung möglich** waehlen: Post-Reject wird dann nicht ausgewertet und im Report so ausgewiesen. Zwischen dem Klick im Banner und der Bestaetigung nichts anderes auf der Seite anklicken: Der letzte Klick trennt die Phasen. Es findet kein CMP-Lernprozess statt -- dafuer gibt es `learn.js`.
 
 ## Report-Inhalte
 
@@ -207,7 +208,7 @@ Oeffnet sich eine Seite in einem neuen Tab (Link mit `target="_blank"` oder per 
 ![E-Commerce Schritt: Klick-Erkennung](images/ecom-step-atc-waiting.png)
 
 **Add-to-Cart Besonderheiten:**
-- Nach "Bereit" startet der Request-Collector und ein dataLayer-Monkey-Patch
+- Nach "Bereit" beginnt die Request-Phase des Schritts und ein dataLayer-Monkey-Patch
 - Der naechste Klick auf der Seite wird automatisch als Add-to-Cart erkannt
 - Falls der Klick eine Navigation ausloest (z.B. Redirect zum Warenkorb), werden dataLayer-Events von _beiden_ Seiten erfasst: die Events vor der Navigation (per Monkey-Patch + `exposeFunction`) und die Events auf der neuen Seite
 
@@ -233,7 +234,7 @@ node compare.js --url-a https://example.com/ --url-b https://example.com/staging
 
 ![Tracking-Vergleich: Consent-Bestaetigung per Card](images/compare-consent-card.png)
 
-Der Browser oeffnet sich sequenziell (erst Seite A, dann Seite B) mit isolierten Kontexten. Der Consent-Button ist anfangs deaktiviert und wird erst nach dem load-Event + 3 Sekunden freigeschaltet, um saubere Pre-/Post-Consent-Trennung sicherzustellen. Consent wird manuell per Floating Card bestaetigt. Der Report enthaelt einen **Consent Mode Vergleich** (Advanced vs. Basic, gcs/gcd-Flags pre- und post-consent) und fuer beide Seiten die Tabelle **Requests je Dienst** (Events, Werte, Nutzerdaten je Phase, wie im Audit-Report). Output: Markdown-Report + 2 HAR-Files in `reports/<project>/`.
+Der Browser oeffnet sich sequenziell (erst Seite A, dann Seite B) mit isolierten Kontexten. Der Consent-Button ist anfangs deaktiviert und wird erst nach dem load-Event + 3 Sekunden freigeschaltet, damit die Pre-Consent-Requests vollstaendig sind. Erst im Banner der Website zustimmen, dann in der Floating Card bestaetigen: Als Grenze zwischen Pre- und Post-Consent gilt der letzte Klick auf der Seite vor der Bestaetigung, dazwischen also nichts anderes anklicken. Der Report enthaelt einen **Consent Mode Vergleich** (Advanced vs. Basic, gcs/gcd-Flags pre- und post-consent) und fuer beide Seiten die Tabelle **Requests je Dienst** (Events, Werte, Nutzerdaten je Phase, wie im Audit-Report). Output: Markdown-Report + 2 HAR-Files in `reports/<project>/`.
 
 Beispiel-Report: [Tracking-Vergleich](examples/compare-example-report.md)
 
@@ -377,7 +378,7 @@ Bei jedem Push und Pull Request laufen in GitHub Actions (`.github/workflows/tes
 | Job | Befehl | Was geprueft wird |
 |---|---|---|
 | `tests` | `npm test` | Klassifizierung und Consent-Auswertung, Regeln fuer `cmp-library.json`, dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Ohne Browser. |
-| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Flow-Recorder. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
+| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Phasen-Grenze am Klick, Ladefehler, Flow-Recorder. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
 | `abgleich` | siehe [abgleich/README.md](abgleich/README.md) | Dienst-Erkennung gegen Extension, EC Data Validator und Stage in a Box |
 
 Aendert sich ein Report gewollt, die Baselines mit `npm run test:baseline` neu schreiben und den Diff unter `test/baselines/` pruefen, bevor er committet wird. Eine Aenderung an den Referenz-Requests des Abgleichs veraendert auch die Baselines.
@@ -400,6 +401,13 @@ Bei 17 Eintraegen der CMP-Bibliothek stand fuer `accept` und `reject` derselbe S
 - KA Cookies: Der Reject-Selektor zeigte auf den Einstellungen-Button und ist entfernt (manueller Modus). Der Eintrag "None" (Shop-Hinweis von WooCommerce, keine CMP) ist geloescht.
 - "Manuell übernehmen" in der Status Bar bleibt waehrend der Pre-Consent-Phase sichtbar.
 - Das Projekt steht jetzt unter der [MIT-Lizenz](LICENSE).
+
+### 2026-12-24 -- Phasen-Grenze am Klick, Ladefehler
+- **Pre-/Post-Trennung:** `audit.js` und `compare.js` trennen die Requests jetzt am letzten Klick auf der Seite (auch in iframes), nicht mehr vor dem Klick bzw. erst bei der Bestaetigung in der Card. Bisher konnte ein einzelner Hit kurz vor dem Reject-Klick einen Tracker im Audit als "nach Reject aktiv" ausweisen; in `compare.js` landeten Hits direkt nach dem Consent unter Pre-Consent. Reports mit solchen Befunden sollten wiederholt werden.
+- **Neue Tabs** zaehlen in allen Phasen mit, im HAR-Export steht jeder Request nur noch einmal.
+- **Ladefehler:** Ist die Seite nicht erreichbar, brechen `audit.js`, `compare.js` und `flow-recorder.js` ab, statt einen leeren Report zu schreiben. HTTP-Fehlerstatus, nicht ausgefuehrte Shop-Schritte und ein gescheiterter Reject-Durchlauf stehen im Report.
+- `compare.js`: Die Produkttabelle heisst jetzt "gesamt" statt "Post-Consent", sie umfasste immer schon beide Phasen.
+- Gemeinsame Module: `lib/collector.js`, `lib/page-load.js`, `lib/har.js`, `lib/consent-mode.js`.
 
 ### 2026-12-24 -- Korrigierte Aussagen im Report
 - **Nutzerdaten gehasht oder nicht:** Klartext neben einem Hash wird als `⚠ teils Klartext` ausgewiesen (bisher "gehasht"), der GA4-Token `em=tv.1~em.<hash>` als gehasht (bisher "nicht gehasht erkannt"). Nutzerdaten aus gespiegelten Google-Ads-Hits gehen nicht mehr verloren. Flow-Snapshots enthalten dafuer neu `plain`; gegen aeltere Snapshots vergleicht `flow-delta.js` den Hash-Status nicht, Baselines bei Bedarf mit `flow-analyze.js` neu erzeugen.

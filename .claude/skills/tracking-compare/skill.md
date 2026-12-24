@@ -36,6 +36,7 @@ node compare.js --url-a <url-a> --url-b <url-b> --project <name> [--label-a "Liv
 Der Browser oeffnet sich mit **einem Fenster** (sequenziell, nicht parallel):
 
 1. **Seite A** laedt. Button startet deaktiviert ("Seite laedt...") und wird erst nach dem load-Event + 3s Offset freigeschaltet. User gibt Consent manuell, klickt "Consent gegeben" in der Floating Card.
+   Der letzte Klick auf der Seite vor der Bestaetigung trennt Pre- und Post-Consent, dazwischen nichts anderes anklicken.
 2. Nach Post-Consent-Wartezeit schliesst sich Seite A.
 3. **Seite B** laedt. Gleicher Ablauf.
 4. Browser schliesst sich, Analyse startet.

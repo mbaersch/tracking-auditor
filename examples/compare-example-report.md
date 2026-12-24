@@ -17,7 +17,7 @@
 - Consent Mode: identisch (Advanced)
 - **Setup B nutzt Stape Custom Loader** auf picard.locutus.borg
 
-## Tracking-Vergleich (Post-Consent)
+## Tracking-Vergleich (gesamt)
 
 | Produkt | Kategorie | Standard GTM | sGTM Custom Loader | Status |
 |---------|-----------|-------------|-------------------|--------|

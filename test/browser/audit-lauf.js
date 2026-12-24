@@ -19,13 +19,18 @@ export function starte(skript, args) {
 }
 
 /** Je Test ein eigenes Projekt: Report-Dateinamen sind nur minutengenau. */
-export async function auditSeite(seite, projekt) {
+export async function auditSeite(seite, projekt, args = []) {
   const server = await startServer();
   try {
     const url = `http://127.0.0.1:${server.address().port}/${seite}`;
-    const { code, out } = await starte('audit.js', ['--url', url, '--project', `ci-browser/${projekt}`]);
+    const { code, out } = await starte('audit.js', ['--url', url, '--project', `ci-browser/${projekt}`, ...args]);
     const datei = out.match(/Report: (.+\.md)/)?.[1].trim();
-    return { code, out, report: datei ? readFileSync(datei, 'utf-8') : '' };
+    const har = out.match(/HAR: +(.+\.har)/)?.[1].trim();
+    return {
+      code, out,
+      report: datei ? readFileSync(datei, 'utf-8') : '',
+      har: har ? JSON.parse(readFileSync(har, 'utf-8')).log.entries : [],
+    };
   } finally {
     server.close();
   }

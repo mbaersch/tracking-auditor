@@ -17,7 +17,7 @@
 - Custom Loader: A=nein | B=sst.example.com
 - Consent Mode: identisch (Advanced)
 
-## Tracking-Vergleich (Post-Consent)
+## Tracking-Vergleich (gesamt)
 
 | Produkt | Kategorie | Live | sGTM | Status |
 |---------|-----------|--------|--------|--------|
