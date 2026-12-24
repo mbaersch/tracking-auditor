@@ -409,7 +409,9 @@ Bei 17 Eintraegen der CMP-Bibliothek stand fuer `accept` und `reject` derselbe S
 - **Tunnel ueberall:** Stape-getunnelte Hits fliessen in allen Tools in Tracker, Consent Mode, Container-IDs und **Requests je Dienst** ein (bisher fehlten dem Vergleich und dem Audit der Consent Mode, der Dienste-Tabelle getunnelte Google-Ads-Hits). Im Flow-Report behalten sie ihre Phase statt der Sammelphase "tunnel". `compare.js` und die `flow-*`-Tools erkennen jetzt auch TAGGRS.
 - **Meta Pixel** meint nur noch das Pixel; `sdk.js` und Embeds laufen als eigenes Produkt "Facebook SDK / Social Plugins".
 - **Zuordnung:** `gtag/destination` gehoert zum Dienst der ID statt zum GTM, Clarity-Hits werden auf allen Clustern als Event erkannt, URL-Patterns gelten nur fuer den Host, den sie nennen.
-- **Custom Loader (Response-Analyse):** Nur noch Dateien mit echtem Container-Code, nicht mehr jedes Plugin-Skript, das den Tag Manager erwaehnt. Container ueber 500 KB werden mitgelesen.
+- **Custom Loader (Response-Analyse):** Nur noch Dateien mit echtem Container-Code, nicht mehr jedes Plugin-Skript, das den Tag Manager erwaehnt. Container ueber 500 KB werden mitgelesen, derselbe Loader zaehlt nur einmal.
+- **Adblocker-Proben** von Loadern (`/g/collect?a=adblocker_check`) zaehlen nicht mehr als GA4-Hit.
+- **Measurement-IDs und Collect-Endpunkte** umfassen jetzt auch direkte GA4-Hits an Google bzw. getunnelte Hits; `compare.js` meldete sonst "ABWEICHEND (A: keine)" bei gleicher ID.
 
 ### 2026-12-24 -- Phasen-Grenze am Klick, Ladefehler
 - **Pre-/Post-Trennung:** `audit.js` und `compare.js` trennen die Requests jetzt am letzten Klick auf der Seite (auch in iframes), nicht mehr vor dem Klick bzw. erst bei der Bestaetigung in der Card. Bisher konnte ein einzelner Hit kurz vor dem Reject-Klick einen Tracker im Audit als "nach Reject aktiv" ausweisen; in `compare.js` landeten Hits direkt nach dem Consent unter Pre-Consent. Reports mit solchen Befunden sollten wiederholt werden.

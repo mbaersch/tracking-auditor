@@ -13,7 +13,7 @@
 - **3** Tracking-Produkte auf beiden Seiten
 - **4** nur auf Live: LinkedIn Insight Tag, Google Ads, TikTok Pixel, OpenAI Ads Pixel
 - Container-IDs: identisch (A: keine | B: keine)
-- Measurement-IDs: ABWEICHEND (A: keine | B: G-TEST000001)
+- Measurement-IDs: identisch (A: G-TEST000001 | B: G-TEST000001)
 - Custom Loader: A=nein | B=sst.example.com
 - Consent Mode: identisch (Advanced)
 

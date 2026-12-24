@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { analyzeRequests, matchRequest, getSiteDomain } from '../lib/tracking-classify.js';
 import { blockedByCSP, blockedTrackers } from '../lib/csp.js';
 import { newServiceMap, collectServiceRecords } from '../lib/service-records.js';
-import { analyzeRequestPayloads, detectSSTFromResponseBodies } from '../audit.js';
+import { analyzeRequestPayloads, detectSSTFromResponseBodies, countCustomLoaders } from '../audit.js';
 import { analyzeSide, buildDiff, generateCompareReport } from '../compare.js';
 import { analyze } from '../flow-lib.js';
 
@@ -29,7 +29,8 @@ test('Stape-Tunnel: Tracker, IDs, Consent Mode und Ads-Records', async () => {
   assert.deepEqual(a.consentMode.map(p => p.gcs), ['G100', 'G111', 'G111'], 'Reihenfolge der Requests');
   assert.match(a.consentMode[0].url, /^sst\.example\.com \(Tunnel\)/);
   assert.ok(a.trackers.find(t => t.key === 'google-ads').directions.includes('sst-tunnel'));
-  assert.deepEqual([...a.sst.measurementIds], []);
+  assert.deepEqual([...a.sst.measurementIds], ['G-ABC1234567']);
+  assert.deepEqual(a.sst.collectEndpoints, [{ host: 'sst.example.com', path: '/g/collect (Tunnel)', tid: 'G-ABC1234567' }]);
 
   const services = newServiceMap();
   await collectServiceRecords(requests, SEITE, services);
@@ -120,4 +121,17 @@ test('Custom Loader: Container-Code ja, blosse Erwaehnung nein', () => {
     { url: 'https://www.example.com/x7.js', body: container },
     { url: 'https://www.example.com/plugin.js', body: plugin },
   ]), [{ url: 'https://www.example.com/x7.js', fingerprints: [{ type: 'GTM Container Code', ids: ['GTM-ABC123'] }] }]);
+});
+
+test('Adblocker-Probe eines Loaders ist kein GA4-Hit', () => {
+  const a = analyzeRequests([req('https://analytics.google.com/g/collect?a=adblocker_check', { method: 'HEAD' })], SEITE);
+  assert.deepEqual(a.trackers, []);
+  assert.deepEqual(a.sent, []);
+});
+
+test('Custom Loader: per URL und am Inhalt erkannt zaehlt einmal', () => {
+  const loaders = analyzeRequests([tunnel('/gtm.js?id=GTM-ABC123')], SEITE).sst.loaders;
+  const datei = (host, id) => ({ url: `https://${host}/x1.js`, fingerprints: [{ type: 'GTM Container Code', ids: [id] }] });
+  assert.equal(countCustomLoaders({ loaders, customLoaders: [datei('sst.example.com', 'GTM-ABC123')] }), 1);
+  assert.equal(countCustomLoaders({ loaders, customLoaders: [datei('sst.example.com', 'GTM-ZZZ999')] }), 2);
 });

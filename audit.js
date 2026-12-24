@@ -373,6 +373,14 @@ export function detectSSTFromResponseBodies(responseBodies) {
   return results;
 }
 
+/** Custom Loader ohne Doppelte: Derselbe Loader faellt oft per URL und am Dateiinhalt auf. */
+export function countCustomLoaders({ loaders, customLoaders = [] }) {
+  const byUrl = loaders.filter(l => !l.isStandard);
+  const byBodyOnly = customLoaders.filter(c => !byUrl.some(l =>
+    l.host === getHostname(c.url) && c.fingerprints.some(f => f.ids.includes(l.id.toUpperCase()))));
+  return byUrl.length + byBodyOnly.length;
+}
+
 /**
  * Check if any SST indicators were detected.
  */
@@ -1509,7 +1517,7 @@ function generateTLDR(data) {
     if (hasSST || stapeHosts.length > 0) {
       const parts = [];
       if (hasSST) {
-        const customLoaderCount = data.sst.loaders.filter(l => !l.isStandard).length + (data.sst.customLoaders?.length || 0);
+        const customLoaderCount = countCustomLoaders(data.sst);
         const collectCount = data.sst.collectEndpoints.length;
         parts.push(`${customLoaderCount} Custom Loader, ${collectCount} Collect Endpoints`);
       }
@@ -2117,7 +2125,7 @@ if (isMainModule) (async () => {
   reportData.sst.customLoaders = sstBodies;
 
   if (hasSSTDetected(reportData.sst)) {
-    const customCount = reportData.sst.loaders.filter(l => !l.isStandard).length;
+    const customCount = countCustomLoaders(reportData.sst);
     const collectCount = reportData.sst.collectEndpoints.length;
     console.log(`  SST erkannt: ${customCount} Custom Loader, ${collectCount} Collect Endpoints, ${sstBodies.length} Body-Fingerprints`);
   }
