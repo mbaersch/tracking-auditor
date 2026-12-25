@@ -2,12 +2,9 @@
 // Gewollte Aenderung: `npm run test:baseline`, dann den Diff der Baselines pruefen.
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import {
-  matchRequest, deduplicateMatches, extractStapeMatches, extractStapeFindings, extractFirstPartyCollectMatches,
-  detectSSTFromUrls, detectSSTFromStape, extractConsentModeParams, extractUetConsentParams,
-} from '../lib/tracking-classify.js';
+import { analyzeRequests, mergeSST } from '../lib/tracking-classify.js';
 import { newServiceMap } from '../lib/service-records.js';
-import { generateReport, analyzeRequestPayloads, analyzeConsentModeTransition, mergeSST } from '../audit.js';
+import { generateReport, analyzeRequestPayloads, analyzeConsentModeTransition } from '../audit.js';
 import { analyzeSide, buildDiff, generateCompareReport } from '../compare.js';
 import { analyze, generateReport as generateFlowReport, harToRequests } from '../flow-lib.js';
 import { SEITE, req, direkt, serverSide } from './szenario.js';
@@ -17,12 +14,7 @@ const roh = { serializers: [(v) => v] };
 
 // Spiegelt die Auswertung in audit.js (main) ohne Browser; der echte Ablauf laeuft in test/browser/.
 async function auditDaten(phasen) {
-  const tracker = (rs) => deduplicateMatches([
-    ...rs.map(r => matchRequest(r.url, SEITE)).filter(Boolean),
-    ...extractStapeMatches(rs, SEITE),
-    ...extractFirstPartyCollectMatches(rs.map(r => r.url), SEITE),
-  ]);
-  const urls = (rs) => rs.map(r => r.url);
+  const [pre, accept, reject] = [phasen.pre, phasen.accept, phasen.reject].map(rs => analyzeRequests(rs, SEITE));
   const data = {
     project: 'baseline', url: SEITE, cmpName: 'Fakecentrics', timestamp: '2026-01-01 12:00',
     serviceWorkers: [], disabledSW: false, ecommerce: [], ecommerceAnalysis: null,
@@ -36,23 +28,21 @@ async function auditDaten(phasen) {
   const cookie = (name) => ({ name, domain: '.example.com', path: '/', secure: true, httpOnly: false, sameSite: 'Lax', expires: -1 });
 
   data.preConsent = {
-    dataLayer: [{ event: 'gtm.js' }], trackers: tracker(phasen.pre), consentMode: extractConsentModeParams(urls(phasen.pre)),
-    uetConsent: extractUetConsentParams(urls(phasen.pre)), cookies: [cookie('fakeconsent')], localStorage: {},
+    dataLayer: [{ event: 'gtm.js' }], trackers: pre.trackers, consentMode: pre.consentMode,
+    uetConsent: pre.uetConsent, cookies: [cookie('fakeconsent')], localStorage: {},
   };
   await analyzeRequestPayloads(phasen.pre, data.preConsent.cookies, SEITE, data.deepAnalysis);
 
   data.postAccept = {
-    dataLayerDiff: [{ event: 'consent_update' }], trackers: tracker(phasen.accept),
-    consentMode: extractConsentModeParams(urls(phasen.accept)), uetConsent: extractUetConsentParams(urls(phasen.accept)),
+    dataLayerDiff: [{ event: 'consent_update' }], trackers: accept.trackers,
+    consentMode: accept.consentMode, uetConsent: accept.uetConsent,
     cookiesDiff: [cookie('_ga'), cookie('_fbp')], localStorageDiff: { _tt_enable_cookie: '1' },
   };
-  const stape = extractStapeFindings([...phasen.pre, ...phasen.accept]).decodedRequests;
-  data.sst = mergeSST(detectSSTFromUrls(urls(phasen.pre), SEITE), detectSSTFromUrls(urls(phasen.accept), SEITE),
-    stape.length ? detectSSTFromStape(stape, SEITE) : null);
+  data.sst = mergeSST(pre.sst, accept.sst);
   await analyzeRequestPayloads(phasen.accept, [...data.preConsent.cookies, ...data.postAccept.cookiesDiff], SEITE, data.deepAnalysis);
 
   data.postReject = {
-    dataLayerDiff: [], trackers: tracker(phasen.reject), uetConsent: extractUetConsentParams(urls(phasen.reject)),
+    dataLayerDiff: [], trackers: reject.trackers, uetConsent: reject.uetConsent,
     cookiesDiff: [], localStorageDiff: {},
   };
   await analyzeRequestPayloads(phasen.reject, data.preConsent.cookies, SEITE, data.deepAnalysis);

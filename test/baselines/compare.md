@@ -13,11 +13,11 @@
 - **3** Tracking-Produkte auf beiden Seiten
 - **4** nur auf Live: LinkedIn Insight Tag, Google Ads, TikTok Pixel, OpenAI Ads Pixel
 - Container-IDs: identisch (A: keine | B: keine)
-- Measurement-IDs: ABWEICHEND (A: keine | B: G-TEST000001)
+- Measurement-IDs: identisch (A: G-TEST000001 | B: G-TEST000001)
 - Custom Loader: A=nein | B=sst.example.com
 - Consent Mode: identisch (Advanced)
 
-## Tracking-Vergleich (Post-Consent)
+## Tracking-Vergleich (gesamt)
 
 | Produkt | Kategorie | Live | sGTM | Status |
 |---------|-----------|--------|--------|--------|
@@ -68,7 +68,7 @@ Ausgewertet mit den Parsern der pii-lib: Events, Werte und Nutzerdaten je Phase 
 | Dienst | Phase | Events | Wert | Transaktion | Artikel | Nutzerdaten | Consent-Signal |
 |--------|-------|--------|------|-------------|---------|-------------|----------------|
 | Google Analytics 4 | pre-consent | page_view | – | – | – | – | gcs=G100 |
-| Google Analytics 4 | post-consent | page_view, generate_lead | – | – | – | E-Mail (⚠ nicht gehasht erkannt) | gcs=G111 |
+| Google Analytics 4 | post-consent | page_view, generate_lead | – | – | – | E-Mail (gehasht) | gcs=G111 |
 | Meta Pixel | post-consent | Lead | – | – | – | E-Mail (gehasht) | – |
 | Microsoft UET (Bing Ads) | post-consent | pageLoad | – | – | – | – | asc=– |
 

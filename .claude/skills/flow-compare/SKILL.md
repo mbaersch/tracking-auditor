@@ -16,7 +16,7 @@ Alle Befehle laufen im **Repository-Root** (dort wo `flow-analyze.js` liegt).
 ## Zwei Wege der Aufnahme
 
 1. **HAR selbst aufnehmen (empfohlen, robust):** DevTools -> Network -> **"Preserve log" AN** -> Funnel durchklicken (bis Adresseingabe, **kein Kaufabschluss**) -> **"Save all as HAR with content"**. Dann mit `flow-analyze.js` auswerten.
-2. **Live-Recorder (`flow-recorder.js`):** komfortabler, aber fragiler (Phasen-Overlay kann hinter CMP-Bannern liegen). Nur nutzen, wenn der User es ausdruecklich will oder die zeitliche Consent-Phase (vor/nach Consent) gebraucht wird.
+2. **Live-Recorder (`flow-recorder.js`):** komfortabler, die Phasen-Karte erscheint in jedem Tab. Der Browser startet aber ohne eigenes Profil (kein Login, keine Extensions). Nur nutzen, wenn der User es ausdruecklich will oder die zeitliche Consent-Phase (vor/nach Consent) gebraucht wird.
 
 ## Workflow
 
@@ -28,7 +28,7 @@ node flow-analyze.js --har <pfad/baseline.har> --project <name> --label baseline
 
 - **`--url` moeglichst immer mitgeben** -- bestimmt die First-Party-Domain sicher (sonst aus HAR geraten, was bei GTM-lastigen HARs danebenliegen kann).
 - **Project name:** wie bei tagging-audit aus der URL als `subdomain_domain_tld` ableiten, nicht fragen.
-- Ausgabe: `flow-<host>-baseline-<ts>-snapshot.json` (dauerhafte Grundlage), `-report.md`, HAR-Kopie.
+- Ausgabe: `flow-<host>-baseline-<ts>-snapshot.json` (dauerhafte Grundlage), `-report.md`, geschwaerzte HAR-Kopie. Das Original enthaelt Zugangsdaten und Klartext des Testkaufs, nicht weitergeben.
 
 ### 2. Nachher-Lauf auswerten (nach der Umstellung)
 
@@ -86,14 +86,15 @@ Ausgabe: `reports/<project>/delta-<ts>.md`. **Mit Read lesen** und bewertet zusa
 | | `--current` | ja | Snapshot-JSON Nachher |
 | | `--project` | ja | Projektname |
 | `flow-recorder.js` | `--url`/`--project`/`--label` | ja | Live-Aufnahme statt HAR |
-| | `--headless` | nein | Ohne sichtbaren Browser |
+| | `--headless` | nein | Ohne sichtbaren Browser; nur fuer automatisierte Tests, denn die Aufnahme wird im Browser bedient |
 
 ### Datengrundlage
 
 - PII/Event-Erkennung: vendored Parser unter `pii-lib/` fuer 17 Dienste (GA4, Meta, Microsoft UET, TikTok, Pinterest, Google Ads, Floodlight, LinkedIn, Reddit, Snapchat, HubSpot, Criteo, Taboola, Outbrain, Awin, OpenAI, JENTIS) -- Snapshot aus der separaten Tracking-Auditor-Browser-Extension, gleicher Umfang wie deren DevTools-Panel.
 - Ein Request kann **mehrere Events** liefern (OpenAI batcht mehrere Events in einen POST). Jedes wird einzeln ausgewertet, damit im Batch mitgeschickte Identifier nicht verloren gehen.
-- Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar): Praesenz-Erkennung ueber `tracking-vendors.json`.
+- Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar, Piwik PRO, Matomo, Seznam SEM): Praesenz-Erkennung ueber `tracking-vendors.json`.
 - Transport `first-party` beruht auf einem eTLD+1-Vergleich gegen die Shop-URL. Bei gefilterten HARs (nur Vendor-Requests, kein HTML-Dokument) raet `inferSiteUrl` den Host falsch -- dann ist die Transport-Spalte nicht belastbar. In dem Fall `--url` explizit setzen.
+- `REDACTED` und `redacted@example.invalid` in Report und HAR sind Platzhalter: Dort wurde Klartext gesendet, das Tool hat ihn nach der Auswertung geschwaerzt.
 
 ## Abgrenzung
 

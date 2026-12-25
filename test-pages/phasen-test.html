@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <title>Phasen-Test – Tracking Auditor</title>
+  <style>
+    #fakeconsent { position: fixed; bottom: 0; left: 0; right: 0; background: #1a1a2e; color: #fff; padding: 20px 30px; }
+  </style>
+</head>
+<body>
+  <h1>Testseite fuer die Phasen-Grenze</h1>
+  <p>Sendet bis zur Consent-Entscheidung alle 100 ms einen GA4-Hit (gcs=G100, fortlaufend nummeriert).
+  Nach dem Akzeptieren folgt genau ein Hit mit G111, nach dem Ablehnen keiner mehr.</p>
+  <div id="fakeconsent">
+    <button id="fc_bd">Ablehnen</button>
+    <button id="fc_ba">Alle akzeptieren</button>
+  </div>
+  <script>
+    let nr = 0;
+    const hit = (gcs) => fetch(`/g/collect?v=2&tid=G-FAKE12345&cid=test&en=ping&gcs=${gcs}&nr=${++nr}`).catch(() => {});
+    const takt = setInterval(() => hit('G100'), 100);
+    const ende = () => { clearInterval(takt); document.getElementById('fakeconsent').remove(); };
+    document.getElementById('fc_ba').addEventListener('click', () => { ende(); hit('G111'); });
+    document.getElementById('fc_bd').addEventListener('click', ende);
+  </script>
+</body>
+</html>

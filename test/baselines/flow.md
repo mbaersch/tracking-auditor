@@ -19,8 +19,8 @@
 
 | Vendor | E-Mail | Telefon | Name | Adresse | Gehasht | Phasen | Transport |
 |--------|:------:|:-------:|:----:|:-------:|:-------:|--------|-----------|
-| Google Ads | JA | - | - | - | ja | checkout | google |
-| Meta Pixel | JA | - | - | - | ja | checkout | standard |
+| Google Ads | JA | - | - | - | gehasht | checkout | google |
+| Meta Pixel | JA | - | - | - | gehasht | checkout | standard |
 
 ## Erkannte Tracker
 

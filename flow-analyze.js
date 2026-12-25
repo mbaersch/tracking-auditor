@@ -21,16 +21,15 @@
  *   --url       Shop-Start-URL (bestimmt First-Party-Domain; sonst aus HAR ermittelt)
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, copyFileSync } from 'fs';
-import { resolve, dirname, basename } from 'path';
-import { fileURLToPath } from 'url';
+import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { resolve, basename } from 'path';
 
 import {
   analyze, generateReport, harToRequests, inferSiteUrl,
   getHostname, hostForFilename, slug, timestamp,
 } from './flow-lib.js';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
+import { reportDirFor } from './lib/report-dir.js';
+import { redactHar, redactText } from './lib/redact.js';
 
 const args = process.argv.slice(2);
 const get = (flag) => { const i = args.indexOf(flag); return i !== -1 ? args[i + 1] : null; };
@@ -45,6 +44,7 @@ if (!harArg || !project || !label) {
   process.exit(1);
 }
 
+const reportDir = reportDirFor(project);
 const harPathIn = resolve(process.cwd(), harArg);
 if (!existsSync(harPathIn)) {
   console.error(`  FEHLER: HAR-Datei nicht gefunden: ${harPathIn}`);
@@ -73,21 +73,17 @@ if (!siteUrl) {
 
 const analysis = await analyze(requests, siteUrl);
 
-// Report-Verzeichnis + Dateinamen
-const reportDir = resolve(__dirname, 'reports', project);
-if (!existsSync(reportDir)) mkdirSync(reportDir, { recursive: true });
-
 const ts = timestamp();
 const base = `flow-${hostForFilename(siteUrl)}-${slug(label)}-${ts}`;
 const snapshotFile = `${base}-snapshot.json`;
 const reportFile = `${base}-report.md`;
 const harFile = `${base}.har`;
 
-// HAR neben Snapshot/Report ablegen (Beweisartefakt, einheitlich benannt)
-try { copyFileSync(harPathIn, resolve(reportDir, harFile)); } catch { /* nicht kritisch */ }
+// Geschwaerzte Kopie neben Snapshot/Report ablegen (Beweisartefakt, einheitlich benannt)
+writeFileSync(resolve(reportDir, harFile), JSON.stringify(redactHar(har), null, 2), 'utf-8');
 
 const meta = {
-  url: siteUrl, label, project, timestamp: ts,
+  url: redactText(siteUrl), label, project, timestamp: ts,
   host: getHostname(siteUrl), source: `HAR (${basename(harPathIn)})`,
   phasesReached: Object.keys(analysis.requestCounts.perPhase),
   harFile, snapshotFile, reportFile,

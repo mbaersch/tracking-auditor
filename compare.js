@@ -18,18 +18,20 @@
  */
 
 import { chromium } from './lib/playwright.js';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
-import { resolve, dirname } from 'path';
+import { writeFileSync } from 'fs';
+import { resolve } from 'path';
 import { fileURLToPath } from 'url';
-import {
-  VENDORS, getHostname, getSiteDomain, truncate,
-  matchRequest, deduplicateMatches, detectSSTFromUrls, detectSSTFromStape, extractConsentModeParams,
-  STAPE_PATH_HOSTS, canonicalGoogleHost, tryDecodeStapeTransport,
-  extractStapeFindings, extractStapeMatches, extractFirstPartyCollectMatches,
-} from './lib/tracking-classify.js';
+import { getHostname, matchRequest, deduplicateMatches, analyzeRequests } from './lib/tracking-classify.js';
+import { createCollector } from './lib/collector.js';
+import { consentTransition } from './lib/consent-mode.js';
+import { buildHAR } from './lib/har.js';
+import { errorText } from './lib/overlay.js';
+import { showConsentCard, showStatusBar } from './browser-ui.js';
+import { openPage } from './lib/page-load.js';
+import { reportDirFor } from './lib/report-dir.js';
+import { redactText } from './lib/redact.js';
+import { inlineAll } from './lib/markdown.js';
 import { newServiceMap, collectServiceRecords, formatServiceTable } from './lib/service-records.js';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // True, wenn die Datei direkt per `node compare.js` gestartet wurde (nicht importiert).
 // ESM-Pendant zu `require.main === module` -- haelt die Datei fuer Offline-Tests
@@ -69,172 +71,6 @@ function timestamp() {
 const effectiveLabelA = labelA || getHostname(urlA) || 'Seite A';
 const effectiveLabelB = labelB || getHostname(urlB) || 'Seite B';
 
-// ── Request Collector ─────────────────────────────────────────────────────────
-
-function setupRequestCollector(page) {
-  const requests = [];
-  let currentPhase = 'pre-consent';
-
-  page.on('request', (req) => {
-    requests.push({
-      url: req.url(),
-      method: req.method(),
-      headers: req.headers(),
-      postData: req.method() === 'POST' ? (req.postData() || null) : null,
-      phase: currentPhase,
-      startTime: Date.now(),
-    });
-  });
-
-  page.on('response', (resp) => {
-    const entry = requests.findLast(r => r.url === resp.url() && !r.status);
-    if (entry) {
-      entry.status = resp.status();
-      entry.responseHeaders = resp.headers();
-      entry.endTime = Date.now();
-    }
-  });
-
-  return {
-    getAll: () => [...requests],
-    getByPhase: (phase) => requests.filter(r => r.phase === phase),
-    setPhase: (phase) => { currentPhase = phase; },
-  };
-}
-
-// ── Browser-UI: Consent Card ──────────────────────────────────────────────────
-
-async function injectConsentCard(page, label) {
-  const callbackName = '__compareConsentGiven_' + label.replace(/\W/g, '_');
-
-  let resolveConsent;
-  const consentPromise = new Promise((resolve) => { resolveConsent = resolve; });
-
-  await page.exposeFunction(callbackName, () => {
-    resolveConsent(Date.now());
-  });
-
-  await page.evaluate(({ label, cbName }) => {
-    const style = document.createElement('style');
-    style.id = '__compare-card-style';
-    style.textContent = `
-      #__compare-card {
-        position: fixed !important; bottom: 24px !important; right: 24px !important;
-        z-index: 2147483647 !important;
-        background: #fff !important; border-radius: 12px !important;
-        padding: 20px 24px !important; max-width: 360px !important; width: auto !important;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.25), 0 0 0 1px rgba(0,0,0,0.08) !important;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-        font-size: 14px !important; color: #333 !important;
-        box-sizing: border-box !important; margin: 0 !important;
-        line-height: 1.5 !important; cursor: grab !important; user-select: none !important;
-      }
-      #__compare-card.--dragging { cursor: grabbing !important; }
-      #__compare-card-title {
-        font-size: 15px !important; font-weight: 700 !important; color: #111 !important;
-        margin: 0 0 8px 0 !important; display: block !important;
-      }
-      #__compare-card-msg {
-        font-size: 13px !important; color: #555 !important;
-        margin: 0 0 14px 0 !important; display: block !important;
-      }
-      #__compare-card-btn {
-        background: #2563eb !important; color: #fff !important; border: none !important;
-        border-radius: 8px !important; padding: 10px 20px !important;
-        font-size: 14px !important; font-weight: 600 !important; cursor: pointer !important;
-        display: block !important; width: 100% !important; text-align: center !important;
-      }
-      #__compare-card-btn:hover:not(:disabled) { background: #1d4ed8 !important; }
-      #__compare-card-btn:disabled { background: #9ca3af !important; cursor: default !important; pointer-events: none !important; }
-      #__compare-card-btn.--ready { background: #2563eb !important; cursor: pointer !important; pointer-events: auto !important; }
-      #__compare-card-btn.--done { background: #22c55e !important; cursor: default !important; pointer-events: none !important; }
-    `;
-    document.head.appendChild(style);
-
-    const card = document.createElement('div');
-    card.id = '__compare-card';
-    card.innerHTML =
-      '<div id="__compare-card-title">' + label + '</div>' +
-      '<div id="__compare-card-msg">Seite l\u00e4dt...</div>' +
-      '<button id="__compare-card-btn" disabled>Seite l\u00e4dt...</button>';
-    document.body.appendChild(card);
-
-    document.getElementById('__compare-card-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      const btn = document.getElementById('__compare-card-btn');
-      if (!btn.classList.contains('--ready')) return;
-      btn.disabled = true;
-      btn.classList.remove('--ready');
-      btn.classList.add('--done');
-      btn.textContent = 'Warte auf andere Seite...';
-      window[cbName]();
-    });
-
-    // Drag handling (pattern from browser-ui.js)
-    let dragging = false, startX, startY, origX, origY;
-    card.addEventListener('mousedown', (e) => {
-      if (e.target.id === '__compare-card-btn') return;
-      dragging = true;
-      card.classList.add('--dragging');
-      const rect = card.getBoundingClientRect();
-      startX = e.clientX; startY = e.clientY;
-      origX = rect.left; origY = rect.top;
-      card.style.setProperty('bottom', 'auto', 'important');
-      card.style.setProperty('right', 'auto', 'important');
-      card.style.setProperty('left', origX + 'px', 'important');
-      card.style.setProperty('top', origY + 'px', 'important');
-      e.preventDefault();
-    });
-    document.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
-      card.style.setProperty('left', (origX + e.clientX - startX) + 'px', 'important');
-      card.style.setProperty('top', (origY + e.clientY - startY) + 'px', 'important');
-    });
-    document.addEventListener('mouseup', () => {
-      if (!dragging) return;
-      dragging = false;
-      card.classList.remove('--dragging');
-    });
-  }, { label, cbName: callbackName });
-
-  return consentPromise;
-}
-
-async function updateConsentCard(page, message, color) {
-  await page.evaluate(({ message, color }) => {
-    const btn = document.getElementById('__compare-card-btn');
-    if (btn) {
-      btn.textContent = message;
-      btn.disabled = true;
-      if (color) btn.style.setProperty('background', color, 'important');
-    }
-  }, { message, color }).catch(() => {});
-}
-
-async function removeConsentCard(page) {
-  await page.evaluate(() => {
-    const card = document.getElementById('__compare-card');
-    const style = document.getElementById('__compare-card-style');
-    if (card) card.remove();
-    if (style) style.remove();
-  }).catch(() => {});
-}
-
-async function updateConsentCardReady(page) {
-  await page.evaluate(() => {
-    const btn = document.getElementById('__compare-card-btn');
-    const msg = document.getElementById('__compare-card-msg');
-    if (btn) {
-      btn.disabled = false;
-      btn.classList.add('--ready');
-      btn.textContent = 'Consent gegeben';
-    }
-    if (msg) {
-      msg.textContent = 'Bitte Consent erteilen, dann best\u00e4tigen:';
-    }
-  }).catch(() => {});
-}
-
 // ── Analysis ──────────────────────────────────────────────────────────────────
 
 async function analyzeSide(collector, siteUrl) {
@@ -242,62 +78,29 @@ async function analyzeSide(collector, siteUrl) {
   const postConsent = collector.getByPhase('post-consent');
   const allRequests = collector.getAll();
 
-  // Stape Custom Loader: classify tunneled hits and merge them into the matched
-  // trackers per phase so Stape-tunneled vendors surface alongside direct requests.
-  const preStapeMatches = extractStapeMatches(preConsent, siteUrl);
-  const postStapeMatches = extractStapeMatches(postConsent, siteUrl);
-  const allStapeMatches = extractStapeMatches(allRequests, siteUrl);
-
-  const preMatched = [...preConsent.map(r => matchRequest(r.url, siteUrl)).filter(Boolean), ...preStapeMatches,
-    ...extractFirstPartyCollectMatches(preConsent, siteUrl)];
-  const postMatched = [...postConsent.map(r => matchRequest(r.url, siteUrl)).filter(Boolean), ...postStapeMatches,
-    ...extractFirstPartyCollectMatches(postConsent, siteUrl)];
-  const allMatched = [...allRequests.map(r => matchRequest(r.url, siteUrl)).filter(Boolean), ...allStapeMatches,
-    ...extractFirstPartyCollectMatches(allRequests, siteUrl)];
-
-  const preDeduped = deduplicateMatches(preMatched);
-  const postDeduped = deduplicateMatches(postMatched);
-  const allDeduped = deduplicateMatches(allMatched);
-
-  // SST Detection
-  const allUrls = allRequests.map(r => r.url);
-  const sst = detectSSTFromUrls(allUrls, siteUrl);
-
-  // Stape Custom Loader: feed synthetic (Google-host) URLs into SST detection
-  const stape = extractStapeFindings(allRequests);
-  if (stape.decodedRequests.length > 0) {
-    const sstFromStape = detectSSTFromStape(stape.decodedRequests, siteUrl);
-    for (const id of sstFromStape.containers) sst.containers.add(id);
-    for (const id of sstFromStape.measurementIds) sst.measurementIds.add(id);
-    sst.loaders.push(...sstFromStape.loaders);
-    sst.collectEndpoints.push(...sstFromStape.collectEndpoints);
-  }
-
-  // Consent Mode
-  const preUrls = preConsent.map(r => r.url);
-  const postUrls = postConsent.map(r => r.url);
-  const preConsentMode = extractConsentModeParams(preUrls);
-  const postConsentMode = extractConsentModeParams(postUrls);
+  const pre = analyzeRequests(preConsent, siteUrl);
+  const post = analyzeRequests(postConsent, siteUrl);
+  const all = analyzeRequests(allRequests, siteUrl);
 
   // Events, Werte, Nutzerdaten je Dienst und Phase (pii-lib, wie audit.js)
   const services = newServiceMap();
-  await collectServiceRecords(allRequests, siteUrl, services);
+  await collectServiceRecords(all.sent, siteUrl, services);
 
   return {
-    preConsent: preDeduped,
-    postConsent: postDeduped,
-    all: allDeduped,
+    preConsent: pre.trackers,
+    all: all.trackers,
+    blocked: deduplicateMatches(allRequests.filter(r => r.blocked).map(r => matchRequest(r.url, siteUrl))).filter(m => m.key),
     sst: {
-      containers: [...sst.containers],
-      measurementIds: [...sst.measurementIds],
-      loaders: sst.loaders,
-      collectEndpoints: sst.collectEndpoints,
+      containers: [...all.sst.containers],
+      measurementIds: [...all.sst.measurementIds],
+      loaders: all.sst.loaders,
+      collectEndpoints: all.sst.collectEndpoints,
     },
-    stape: stape.transports,
+    tunnels: [...all.stape.transports, ...all.taggrs],
     consentMode: {
-      pre: preConsentMode,
-      post: postConsentMode,
-      type: preConsentMode.length > 0 ? 'Advanced' : 'Basic',
+      pre: pre.consentMode,
+      post: post.consentMode,
+      type: pre.consentMode.length > 0 ? 'Advanced' : 'Basic',
     },
     requestCount: { pre: preConsent.length, post: postConsent.length, total: allRequests.length },
     services,
@@ -348,90 +151,39 @@ function buildDiff(analysisA, analysisB) {
 
   const cmA = analysisA.consentMode;
   const cmB = analysisB.consentMode;
+  const a = consentTransition(cmA.pre, cmA.post);
+  const b = consentTransition(cmB.pre, cmB.post);
+  const value = (entry, field) => entry?.[field] || '-';
   const consentModeDiff = {
     typeA: cmA.type,
     typeB: cmB.type,
     typesMatch: cmA.type === cmB.type,
-    preGcsA: cmA.pre.length > 0 ? cmA.pre[0].gcs : '-',
-    preGcsB: cmB.pre.length > 0 ? cmB.pre[0].gcs : '-',
-    postGcsA: cmA.post.length > 0 ? cmA.post[0].gcs : '-',
-    postGcsB: cmB.post.length > 0 ? cmB.post[0].gcs : '-',
-    preGcdA: cmA.pre.length > 0 ? cmA.pre[0].gcd : '-',
-    preGcdB: cmB.pre.length > 0 ? cmB.pre[0].gcd : '-',
-    postGcdA: cmA.post.length > 0 ? cmA.post[0].gcd : '-',
-    postGcdB: cmB.post.length > 0 ? cmB.post[0].gcd : '-',
-    preGcsMatch: (cmA.pre.length > 0 ? cmA.pre[0].gcs : '-') === (cmB.pre.length > 0 ? cmB.pre[0].gcs : '-'),
-    postGcsMatch: (cmA.post.length > 0 ? cmA.post[0].gcs : '-') === (cmB.post.length > 0 ? cmB.post[0].gcs : '-'),
+    preGcsA: value(a.pre, 'gcs'), preGcsB: value(b.pre, 'gcs'),
+    postGcsA: value(a.post, 'gcs'), postGcsB: value(b.post, 'gcs'),
+    preGcdA: value(a.pre, 'gcd'), preGcdB: value(b.pre, 'gcd'),
+    postGcdA: value(a.post, 'gcd'), postGcdB: value(b.post, 'gcd'),
+    preGcsMatch: value(a.pre, 'gcs') === value(b.pre, 'gcs'),
+    postGcsMatch: value(a.post, 'gcs') === value(b.post, 'gcs'),
   };
 
   return { onlyA, onlyB, both, details, sstDiff, consentModeDiff };
 }
 
-// ── HAR Export ────────────────────────────────────────────────────────────────
-
-function buildHAR(collector, pageUrl, label) {
-  const requests = collector.getAll();
-  const entries = requests.map(r => ({
-    startedDateTime: new Date(r.startTime).toISOString(),
-    time: r.endTime ? r.endTime - r.startTime : 0,
-    request: {
-      method: r.method,
-      url: r.url,
-      httpVersion: 'HTTP/1.1',
-      headers: Object.entries(r.headers || {}).map(([name, value]) => ({ name, value })),
-      queryString: (() => {
-        try { return [...new URL(r.url).searchParams].map(([name, value]) => ({ name, value })); }
-        catch { return []; }
-      })(),
-      cookies: [],
-      headersSize: -1,
-      bodySize: r.postData ? r.postData.length : 0,
-      ...(r.postData ? { postData: { mimeType: 'application/x-www-form-urlencoded', text: r.postData } } : {}),
-    },
-    response: {
-      status: r.status || 0,
-      statusText: '',
-      httpVersion: 'HTTP/1.1',
-      headers: Object.entries(r.responseHeaders || {}).map(([name, value]) => ({ name, value })),
-      cookies: [],
-      content: { size: 0, mimeType: '' },
-      redirectURL: '',
-      headersSize: -1,
-      bodySize: -1,
-    },
-    cache: {},
-    timings: { send: 0, wait: r.endTime ? r.endTime - r.startTime : 0, receive: 0 },
-    _phase: r.phase,
-  }));
-
-  return {
-    log: {
-      version: '1.2',
-      creator: { name: 'compare.js', version: '1.0' },
-      pages: [{
-        startedDateTime: entries.length > 0 ? entries[0].startedDateTime : new Date().toISOString(),
-        id: 'page_1',
-        title: `${label}: ${pageUrl}`,
-        pageTimings: {},
-      }],
-      entries,
-    },
-  };
-}
-
 // ── Report Generation ─────────────────────────────────────────────────────────
 
-function generateCompareReport(analysisA, analysisB, diff, meta) {
+function generateCompareReport(...input) {
+  const [analysisA, analysisB, diff, meta] = input.map(v => inlineAll(v));
   const lines = [];
   const ln = (s = '') => lines.push(s);
+  const httpNote = (status) => status >= 400 ? ` (⚠ HTTP ${status})` : '';
 
   ln(`# Tracking-Vergleich: ${meta.labelA} vs. ${meta.labelB}`);
   ln();
   ln(`| | Details |`);
   ln(`|---|---|`);
   ln(`| Datum | ${meta.timestamp ?? new Date().toISOString().replace('T', ' ').slice(0, 19)} |`);
-  ln(`| URL A (${meta.labelA}) | ${meta.urlA} |`);
-  ln(`| URL B (${meta.labelB}) | ${meta.urlB} |`);
+  ln(`| URL A (${meta.labelA}) | ${meta.urlA}${httpNote(meta.httpStatusA)} |`);
+  ln(`| URL B (${meta.labelB}) | ${meta.urlB}${httpNote(meta.httpStatusB)} |`);
   ln(`| Requests A | ${analysisA.requestCount.total} (${analysisA.requestCount.pre} pre / ${analysisA.requestCount.post} post) |`);
   ln(`| Requests B | ${analysisB.requestCount.total} (${analysisB.requestCount.pre} pre / ${analysisB.requestCount.post} post) |`);
   ln();
@@ -449,10 +201,16 @@ function generateCompareReport(analysisA, analysisB, diff, meta) {
   if (!diff.onlyA.length && !diff.onlyB.length) ln(`- Keine exklusiven Produkte`);
   ln(`- Container-IDs: ${diff.sstDiff.containersMatch ? 'identisch' : 'ABWEICHEND'} (A: ${analysisA.sst.containers.join(', ') || 'keine'} | B: ${analysisB.sst.containers.join(', ') || 'keine'})`);
   ln(`- Measurement-IDs: ${diff.sstDiff.measurementIdsMatch ? 'identisch' : 'ABWEICHEND'} (A: ${analysisA.sst.measurementIds.join(', ') || 'keine'} | B: ${analysisB.sst.measurementIds.join(', ') || 'keine'})`);
-  if (analysisA.stape.length || analysisB.stape.length) {
-    const stapeA = analysisA.stape.map(s => s.host).join(', ') || 'nein';
-    const stapeB = analysisB.stape.map(s => s.host).join(', ') || 'nein';
+  if (analysisA.tunnels.length || analysisB.tunnels.length) {
+    const stapeA = analysisA.tunnels.map(s => s.host).join(', ') || 'nein';
+    const stapeB = analysisB.tunnels.map(s => s.host).join(', ') || 'nein';
     ln(`- Custom Loader: A=${stapeA} | B=${stapeB}`);
+  }
+  for (const [label, analysis] of [[meta.labelA, analysisA], [meta.labelB, analysisB]]) {
+    if (analysis.tunnels.some(t => t.type.startsWith('TAGGRS'))) {
+      ln(`- ⚠ ${label} tunnelt Tracking verschluesselt (TAGGRS): Was darin laeuft, fehlt in diesem Vergleich`);
+    }
+    if (analysis.blocked.length) ln(`- ⚠ CSP blockiert auf ${label}: ${analysis.blocked.map(diffLabel).join(', ')}`);
   }
   const cmTypeA = analysisA.consentMode.type;
   const cmTypeB = analysisB.consentMode.type;
@@ -463,8 +221,8 @@ function generateCompareReport(analysisA, analysisB, diff, meta) {
   }
   ln();
 
-  // Produkt-Vergleich (Post-Consent)
-  ln(`## Tracking-Vergleich (Post-Consent)`);
+  // Beide Phasen zusammen: Container laden oft schon vor dem Consent und fehlten sonst.
+  ln(`## Tracking-Vergleich (gesamt)`);
   ln();
   ln(`| Produkt | Kategorie | ${meta.labelA} | ${meta.labelB} | Status |`);
   ln(`|---------|-----------|--------|--------|--------|`);
@@ -571,13 +329,13 @@ function generateCompareReport(analysisA, analysisB, diff, meta) {
 
   for (const [label, analysis] of [[meta.labelA, analysisA], [meta.labelB, analysisB]]) {
     ln(`### ${label}`);
-    if (analysis.sst.loaders.length === 0 && analysis.stape.length === 0) {
+    if (analysis.sst.loaders.length === 0 && analysis.tunnels.length === 0) {
       ln(`Keine Loader erkannt.`);
     } else {
       for (const l of analysis.sst.loaders) {
         ln(`- **${l.type}** ${l.id}: \`${l.host}\` (${l.isStandard ? 'Standard' : 'Custom/First-Party'})`);
       }
-      for (const s of analysis.stape) {
+      for (const s of analysis.tunnels) {
         ln(`- **${s.type}**: \`${s.host}\``);
       }
     }
@@ -605,74 +363,68 @@ async function measureSide(browser, url, label, postWait) {
   const page = await context.newPage();
 
   try {
-    const collector = setupRequestCollector(page);
+    const collector = await createCollector(context, 'pre-consent');
 
-    console.log(`  Lade ${label}: ${url}`);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+    console.log(`  Lade ${label}: ${redactText(url)}`);
+    const load = await openPage(page, url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    if (load.error) throw new Error(`${label} (${url}) konnte nicht geladen werden: ${load.error}`);
+    if (load.status >= 400) console.warn(`  WARNUNG: ${label} antwortet mit HTTP ${load.status}`);
+    const since = Date.now();
 
-    // Consent-Card injizieren (Button startet deaktiviert)
-    const consentPromise = injectConsentCard(page, label);
-
-    // Warten bis Seite vollstaendig geladen + 3s Offset, dann Button freischalten
+    // Bestaetigung erst freischalten, wenn die Seite geladen ist und die Pre-Consent-Requests durch sind
     console.log(`  Warte auf load-Event fuer ${label}...`);
-    await page.waitForLoadState('load', { timeout: 15000 }).catch(() => {
-      console.log(`  (load-Timeout fuer ${label}, schalte trotzdem frei)`);
-    });
-    await new Promise(r => setTimeout(r, 3000));
-    await updateConsentCardReady(page);
-    console.log(`  Warte auf Consent fuer ${label}...\n`);
-    await consentPromise;
+    const settled = page.waitForLoadState('load', { timeout: 15000 })
+      .catch(() => { console.log(`  (load-Timeout fuer ${label}, schalte trotzdem frei)`); })
+      .then(() => new Promise(r => setTimeout(r, 3000)))
+      .then(() => { console.log(`  Warte auf Consent fuer ${label}...\n`); });
+    await showConsentCard(page, 'ACCEPT', { title: label, enableAfter: settled });
 
-    collector.setPhase('post-consent');
-    console.log(`  + ${label}: Consent bestaetigt`);
-    await updateConsentCard(page, 'Sammle Daten...', '#f59e0b');
+    const clicked = collector.startPhaseAtClick('post-consent', { since });
+    console.log(`  + ${label}: Consent bestaetigt${clicked ? '' : ' (kein Klick auf der Seite erkannt, Grenze ist die Bestaetigung)'}`);
+    await showStatusBar(page, label, 'Sammle Post-Consent-Daten...');
 
     console.log(`  Sammle Post-Consent-Daten (${postWait / 1000}s)...`);
     await new Promise(r => setTimeout(r, postWait));
-    await removeConsentCard(page);
 
     console.log(`  ${label} abgeschlossen.\n`);
-    return collector;
+    return { collector, httpStatus: load.status };
   } finally {
     await context.close();
   }
 }
 
 async function main() {
+  const reportDir = reportDirFor(project);
   console.log(`\n  Tracking-Vergleich`);
-  console.log(`  A: ${urlA}  (${effectiveLabelA})`);
-  console.log(`  B: ${urlB}  (${effectiveLabelB})\n`);
+  console.log(`  A: ${redactText(urlA)}  (${effectiveLabelA})`);
+  console.log(`  B: ${redactText(urlB)}  (${effectiveLabelB})\n`);
 
   const browser = await chromium.launch({ headless: false });
 
   try {
     // Seite A messen (eigener Context, schliesst sich danach)
-    const collectorA = await measureSide(browser, urlA, effectiveLabelA, postConsentWait);
+    const sideA = await measureSide(browser, urlA, effectiveLabelA, postConsentWait);
 
     // Seite B messen (eigener Context, gleiches Browser-Fenster)
-    const collectorB = await measureSide(browser, urlB, effectiveLabelB, postConsentWait);
+    const sideB = await measureSide(browser, urlB, effectiveLabelB, postConsentWait);
 
     // Analyse
     console.log('  Analysiere...');
-    const analysisA = await analyzeSide(collectorA, urlA);
-    const analysisB = await analyzeSide(collectorB, urlB);
+    const analysisA = await analyzeSide(sideA.collector, urlA);
+    const analysisB = await analyzeSide(sideB.collector, urlB);
     const diff = buildDiff(analysisA, analysisB);
 
     console.log(`  Seite A: ${analysisA.requestCount.total} Requests (${analysisA.all.length} Produkte)`);
     console.log(`  Seite B: ${analysisB.requestCount.total} Requests (${analysisB.all.length} Produkte)`);
     console.log(`  Nur A: ${diff.onlyA.length} | Nur B: ${diff.onlyB.length} | Beide: ${diff.both.length}\n`);
 
-    // Report-Verzeichnis
-    const reportDir = resolve(__dirname, 'reports', project);
-    if (!existsSync(reportDir)) mkdirSync(reportDir, { recursive: true });
-
     const ts = timestamp();
     const hostSlug = hostForFilename(urlA);
     const baseName = `compare-${hostSlug}-${ts}`;
 
     // HAR-Export
-    const harA = buildHAR(collectorA, urlA, effectiveLabelA);
-    const harB = buildHAR(collectorB, urlB, effectiveLabelB);
+    const harA = buildHAR(sideA.collector.getAll(), { creator: 'compare.js', title: `${effectiveLabelA}: ${urlA}` });
+    const harB = buildHAR(sideB.collector.getAll(), { creator: 'compare.js', title: `${effectiveLabelB}: ${urlB}` });
     const harFileA = `${baseName}-a.har`;
     const harFileB = `${baseName}-b.har`;
     writeFileSync(resolve(reportDir, harFileA), JSON.stringify(harA, null, 2), 'utf-8');
@@ -683,6 +435,7 @@ async function main() {
       labelA: effectiveLabelA, labelB: effectiveLabelB,
       urlA, urlB,
       harFileA, harFileB,
+      httpStatusA: sideA.httpStatus, httpStatusB: sideB.httpStatus,
     });
     const reportPath = resolve(reportDir, `${baseName}.md`);
     writeFileSync(reportPath, report, 'utf-8');
@@ -700,9 +453,9 @@ async function main() {
 // (z.B. Klassifikation gegen einen HAR-Replay) importierbar, ohne den Browser zu starten.
 if (isMainModule) {
   main().catch(err => {
-    console.error('\n  FEHLER:', err.message);
+    console.error('\n  FEHLER:', errorText(err));
     process.exit(1);
   });
 }
 
-export { analyzeSide, buildDiff, generateCompareReport };
+export { measureSide, analyzeSide, buildDiff, generateCompareReport };

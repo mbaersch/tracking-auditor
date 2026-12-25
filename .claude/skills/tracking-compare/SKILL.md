@@ -35,7 +35,8 @@ node compare.js --url-a <url-a> --url-b <url-b> --project <name> [--label-a "Liv
 
 Der Browser oeffnet sich mit **einem Fenster** (sequenziell, nicht parallel):
 
-1. **Seite A** laedt. Button startet deaktiviert ("Seite laedt...") und wird erst nach dem load-Event + 3s Offset freigeschaltet. User gibt Consent manuell, klickt "Consent gegeben" in der Floating Card.
+1. **Seite A** laedt. Button startet deaktiviert ("Bitte warten...") und wird erst nach dem load-Event + 3s Offset freigeschaltet. User gibt Consent manuell, klickt "Cookies akzeptiert" in der Floating Card.
+   Der letzte Klick auf der Seite vor der Bestaetigung trennt Pre- und Post-Consent, dazwischen nichts anderes anklicken.
 2. Nach Post-Consent-Wartezeit schliesst sich Seite A.
 3. **Seite B** laedt. Gleicher Ablauf.
 4. Browser schliesst sich, Analyse startet.
@@ -52,6 +53,7 @@ Report liegt unter `reports/<project>/compare-<host>-<timestamp>.md`. Daneben zw
 - Reports zeigen jetzt Produkt-Level Detail: z.B. "Google Analytics 4 [analytics]", "Google Ads [advertising]" statt nur "Google"
 - Spalten: Produkt, Kategorie, Request-Typen (pageview/conversion/event) und Richtung (script/request/domain/sst-tunnel/sst-collect/first-party)
 - Richtung `sst-tunnel` = First-Party-getunnelter Hit, der aus einem Base64-codierten (Loader v2.1: zusaetzlich XOR-verschleierten) Stape-Custom-Loader-Request dekodiert und dem echten Produkt (GA4/Ads/Floodlight) zugeordnet wurde. Solche Tracker laufen auf der First-Party-Domain und tauchen daher nicht in den "Sonstige Third-Party"-Listen auf -- im Setup-Vergleich relevant, weil ein Produkt auf der sGTM-Seite als `sst-tunnel` statt `request` erscheint. Richtung `sst-collect` = GA4-Hit ohne Tunnel direkt an einen Server-Container auf der eigenen Domain (`server_container_url`). Richtung `first-party` = selbst gehostetes Matomo auf der eigenen Domain (erkannt an `idsite` + `rec=1`) oder Google Ads auf der eigenen Domain (Google Tag Gateway)
+- Hinweise in der TL;DR zu **TAGGRS** (verschluesselter Tunnel) oder **CSP** auf einer Seite zuerst pruefen: Dort "fehlende" Produkte koennen im Tunnel laufen bzw. blockiert sein
 - Identische Produkte auf beiden Seiten -> OK, kurz erwaehnen
 - Exklusive Produkte (nur auf einer Seite) -> **Hervorheben.** Fehlendes Produkt auf Staging = potentiell nicht migriert. Neues Produkt auf Staging = neue Integration, bewusst pruefen
 - Unterschiedliche Request-Typen (z.B. A hat Conversions, B nicht) -> **Hervorheben**

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <title>Banner ohne Ablehnung – Tracking Auditor</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; }
+    #banner { position: fixed; bottom: 0; left: 0; right: 0; background: #1a1a2e; color: #fff; padding: 20px 30px; }
+    #banner a { color: #fff; }
+  </style>
+</head>
+<body>
+  <h1>Banner ohne Ablehnung</h1>
+  <p>Der Banner hat nur einen Zustimmen-Button. Parameter:</p>
+  <ul>
+    <li><code>?cmp=enzuzo</code>: laut CMP-Bibliothek ohne Ablehnung (<code>acceptOnly</code>)</li>
+    <li><code>?cmp=mediawiki</code>: ohne Reject-Selektor in der Bibliothek, der Audit fragt manuell</li>
+  </ul>
+  <div id="banner"></div>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const banner = document.getElementById('banner');
+    banner.innerHTML = params.get('cmp') === 'mediawiki'
+      ? '<div class="mw-cookiewarning-container"><button class="mw-cookiewarning-dismiss">OK</button></div>'
+      : '<p id="cookiePolicy">Diese Website nutzt Cookies. <a id="agree" href="#">Zustimmen</a></p>';
+    banner.querySelector('button, a').addEventListener('click', (e) => {
+      e.preventDefault();
+      document.cookie = 'zugestimmt=1; path=/';
+      banner.remove();
+    });
+  </script>
+</body>
+</html>

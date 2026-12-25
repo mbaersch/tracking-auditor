@@ -137,10 +137,29 @@ async function waBytesToText(bytes) {
   return gunzipToText(bytes);
 }
 
+// Real payloads unpack to a few KB. Any page can post to this endpoint, and gzip
+// shrinks repetitive data about 1000-fold, so unpacking stops at this size.
+const MAX_WA_BYTES = 5 * 1024 * 1024;
+
 async function gunzipToText(bytes) {
-  const stream = new Response(bytes).body.pipeThrough(new DecompressionStream('gzip'));
-  const buf = await new Response(stream).arrayBuffer();
-  return new TextDecoder('utf-8').decode(buf);
+  const decoder = new TextDecoder('utf-8');
+  let size = 0, text = '';
+  for await (const chunk of readChunks(new Response(bytes).body.pipeThrough(new DecompressionStream('gzip')))) {
+    size += chunk.length;
+    if (size > MAX_WA_BYTES) throw new Error('payload too large');
+    text += decoder.decode(chunk, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+// Explicit reader: async iteration of a ReadableStream needs Chrome 124, the manifest allows 114.
+async function* readChunks(stream) {
+  const reader = stream.getReader();
+  try {
+    for (let r = await reader.read(); !r.done; r = await reader.read()) yield r.value;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
 }
 
 // Synchronous guard: is this a LinkedIn /wa/ request? (used by the panel before

@@ -35,7 +35,8 @@ const STANDARD_EVENTS = new Set([
 // ---------------------------------------------------------------------------
 //
 // A single field arrives in up to four parallel representations, e.g. for email:
-//   ud[em]   = SHA-256 hash (the actual advanced-matching payload)
+//   ud[em]   = SHA-256 hash (the actual advanced-matching payload), or plaintext
+//              when a site builds the request itself and skips the hashing
 //   aud[em]  = SHA-256 hash (automatic / additional advanced matching)
 //   cud[em]  = masked raw value, e.g. ****@****.**   (# = digit, * = letter)
 //   ncud[em] = masked normalized value
@@ -59,7 +60,9 @@ const META_FIELD = {
 // aud also comes nested as aud[em][0][v] (value) + aud[em][0][s] (source flag, skipped).
 const UD_KEY_RE = /^(ud|udff|cud|ncud|aud)\[([\w]+)\](?:\[\d+\]\[v\])?$/;
 
-// Returns { <fieldKey>: { bucket, label, mask, normalizedMask, hashed, algo } } or null.
+// Returns { <fieldKey>: { bucket, label, mask, normalizedMask, hashed, algo, plain } } or null.
+// plain: at least one slot carries the value unhashed. It outranks a hash in another slot
+// and tells such a field apart from one that only has masks.
 export function extractMetaUserData(queryParams, bodyParams) {
   const fields = {};
   const consider = (params) => {
@@ -69,10 +72,16 @@ export function extractMetaUserData(queryParams, bodyParams) {
       const rep = m[1], key = m[2];
       const def = META_FIELD[key];
       if (!def) continue; // unknown advanced-matching subfield
+      if (!v) continue; // an empty slot carries no user data
       const f = fields[key] || (fields[key] = {
-        bucket: def.bucket, label: def.label, mask: null, normalizedMask: null, hashed: false, algo: null,
+        bucket: def.bucket, label: def.label, mask: null, normalizedMask: null, hashed: false, algo: null, plain: false,
       });
-      if (rep === 'ud' || rep === 'udff' || rep === 'aud') { f.hashed = true; f.algo = hashAlgo(v); }
+      if (rep === 'ud' || rep === 'udff' || rep === 'aud') {
+        const algo = hashAlgo(v);
+        if (!algo) f.plain = true;
+        f.algo = f.plain ? null : algo;
+        f.hashed = !f.plain;
+      }
       else if (rep === 'cud') f.mask = v;
       else if (rep === 'ncud') f.normalizedMask = v;
     }

@@ -1,649 +1,285 @@
 /**
- * browser-ui.js – Injizierbare Browser-UI-Komponenten fuer Audit-Overlays
+ * browser-ui.js – Dialoge, Karten und Statusleiste fuer audit.js, compare.js, learn.js
+ * und flow-recorder.js. Technik dahinter: lib/overlay.js.
  *
- * Stellt Funktionen bereit die per page.evaluate() ein Overlay in den Browser injizieren
- * und per page.exposeFunction() mit Node.js kommunizieren.
- *
- * CSS ist explizit gegen Global Resets gehaertet (alle Properties explizit gesetzt).
+ * Alle wartenden Funktionen ueberstehen Neuladen und Navigation und werfen AuditAborted,
+ * wenn das Browserfenster geschlossen wird.
  */
 
-// ── Shared Styles (reset-proof) ──────────────────────────────────────────────
+import { openOverlay, askOverlay, evaluateUntilDone } from './lib/overlay.js';
 
-const OVERLAY_STYLES = `
-  #__audit-overlay {
-    position: fixed !important; inset: 0 !important; z-index: 2147483647 !important;
-    background: rgba(0,0,0,0.55) !important;
-    display: flex !important; align-items: center !important; justify-content: center !important;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-    font-size: 14px !important; color: #333 !important;
-    box-sizing: border-box !important; margin: 0 !important; padding: 0 !important;
-    line-height: 1.5 !important; letter-spacing: normal !important;
-    text-transform: none !important; text-decoration: none !important;
-    float: none !important; border: none !important; outline: none !important;
-  }
-  #__audit-overlay .__audit-card {
-    background: #fff !important; border-radius: 14px !important; padding: 32px 36px !important;
-    max-width: 520px !important; width: 90% !important;
-    box-shadow: 0 12px 40px rgba(0,0,0,0.3), 0 0 0 1px rgba(0,0,0,0.06) !important;
-    position: relative !important; display: block !important;
-    cursor: grab !important; user-select: none !important;
-    margin: 0 !important; box-sizing: border-box !important;
-  }
-  #__audit-overlay .__audit-card.--dragging { cursor: grabbing !important; }
-  #__audit-overlay .__audit-title {
-    font-size: 17px !important; font-weight: 700 !important; margin: 0 0 16px 0 !important;
-    color: #111 !important; display: block !important; padding: 0 !important;
-    line-height: 1.4 !important;
-  }
-  #__audit-overlay .__audit-msg {
-    font-size: 14px !important; line-height: 1.7 !important; margin: 0 0 20px 0 !important;
-    color: #444 !important; display: block !important; padding: 0 !important;
-  }
-  #__audit-overlay .__audit-code {
-    font-family: "Cascadia Code", "Fira Code", Consolas, monospace !important;
-    background: #f5f5f5 !important; border: 1px solid #ddd !important; border-radius: 8px !important;
-    padding: 14px 18px !important; font-size: 13px !important; word-break: break-all !important;
-    margin: 0 0 16px 0 !important; color: #222 !important; display: block !important;
-  }
-  #__audit-overlay .__audit-detail {
-    font-size: 12px !important; color: #888 !important; margin: 0 0 6px 0 !important;
-    display: block !important; padding: 2px 0 !important; line-height: 1.5 !important;
-  }
-  #__audit-overlay .__audit-btn {
-    display: inline-block !important; padding: 12px 24px !important; border: none !important;
-    border-radius: 8px !important; font-size: 14px !important; font-weight: 600 !important;
-    cursor: pointer !important; margin: 8px 10px 0 0 !important;
-    transition: opacity 0.15s !important; text-align: center !important;
-    line-height: 1.4 !important; font-family: inherit !important;
-    box-sizing: border-box !important;
-  }
-  #__audit-overlay .__audit-btn:hover { opacity: 0.85 !important; }
-  #__audit-overlay .__audit-btn-primary { background: #2563eb !important; color: #fff !important; }
-  #__audit-overlay .__audit-btn-success { background: #16a34a !important; color: #fff !important; }
-  #__audit-overlay .__audit-btn-danger  { background: #dc2626 !important; color: #fff !important; }
-  #__audit-overlay .__audit-btn-secondary { background: #e5e7eb !important; color: #333 !important; }
-  #__audit-overlay .__audit-input {
-    width: 100% !important; padding: 12px 16px !important; border: 1px solid #d1d5db !important;
-    border-radius: 8px !important; font-size: 14px !important;
-    font-family: "Cascadia Code", Consolas, monospace !important;
-    margin: 0 0 16px 0 !important; outline: none !important;
-    background: #fff !important; color: #222 !important; display: block !important;
-    box-sizing: border-box !important;
-  }
-  #__audit-overlay .__audit-input:focus { border-color: #2563eb !important; box-shadow: 0 0 0 3px rgba(37,99,235,0.15) !important; }
-  #__audit-overlay .__audit-status {
-    font-size: 12px !important; padding: 8px 12px !important; border-radius: 6px !important;
-    margin: 0 0 16px 0 !important; display: block !important; box-sizing: border-box !important;
-  }
-  #__audit-overlay .__audit-status-info { background: #eff6ff !important; color: #1d4ed8 !important; }
-  #__audit-overlay .__audit-status-ok   { background: #f0fdf4 !important; color: #15803d !important; }
-  #__audit-overlay .__audit-status-err  { background: #fef2f2 !important; color: #b91c1c !important; }
-  #__audit-overlay .__audit-actions {
-    margin: 20px 0 0 0 !important; padding: 0 !important; display: block !important;
-  }
-`;
+// ── Bausteine ────────────────────────────────────────────────────────────────
 
-// ── Helpers ───────────────────────────────────────────────────────────────────
+const div = (cls, ...children) => ['div', { class: cls }, ...children];
+const strong = (text) => ['strong', {}, text];
+const button = (action, label, cls = '', attributes = {}) =>
+  ['button', { type: 'button', class: cls, 'data-action': action, ...attributes }, label];
+const actions = (...buttons) => div('actions', ...buttons);
 
-const CALLBACK_NAME = '__auditUICallback';
-let _callbackCounter = 0;
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function nextCallbackName(suffix = '') {
-  return CALLBACK_NAME + '_' + suffix + '_' + (++_callbackCounter) + '_' + Date.now();
+/** Dialog mit abgedunkelter Seite, liefert die Aktion des geklickten Buttons. */
+async function dialog(page, ...tree) {
+  return (await askOverlay(page, { layout: 'modal', tree })).action;
 }
 
-async function injectOverlay(page, innerHTML) {
-  await page.evaluate(({ styles, html }) => {
-    const old = document.getElementById('__audit-overlay');
-    if (old) old.remove();
-    const oldStyle = document.getElementById('__audit-overlay-style');
-    if (oldStyle) oldStyle.remove();
+// ── Dialoge ──────────────────────────────────────────────────────────────────
 
-    const style = document.createElement('style');
-    style.id = '__audit-overlay-style';
-    style.textContent = styles;
-    document.head.appendChild(style);
-
-    const overlay = document.createElement('div');
-    overlay.id = '__audit-overlay';
-    overlay.innerHTML = html;
-    document.body.appendChild(overlay);
-
-    // Make cards draggable
-    const card = overlay.querySelector('.__audit-card');
-    if (card) {
-      let dragging = false, startX, startY, origX, origY;
-      card.addEventListener('mousedown', (e) => {
-        // Don't drag when clicking buttons or inputs
-        if (e.target.closest('button, input, a, select, textarea')) return;
-        dragging = true;
-        card.classList.add('--dragging');
-        const rect = card.getBoundingClientRect();
-        startX = e.clientX; startY = e.clientY;
-        origX = rect.left; origY = rect.top;
-        // Switch card to fixed positioning for free movement
-        card.style.setProperty('position', 'fixed', 'important');
-        card.style.setProperty('left', origX + 'px', 'important');
-        card.style.setProperty('top', origY + 'px', 'important');
-        card.style.setProperty('margin', '0', 'important');
-        // Detach from flex centering
-        overlay.style.setProperty('display', 'block', 'important');
-        e.preventDefault();
-      });
-      document.addEventListener('mousemove', (e) => {
-        if (!dragging) return;
-        const dx = e.clientX - startX, dy = e.clientY - startY;
-        card.style.setProperty('left', (origX + dx) + 'px', 'important');
-        card.style.setProperty('top', (origY + dy) + 'px', 'important');
-      });
-      document.addEventListener('mouseup', () => {
-        if (!dragging) return;
-        dragging = false;
-        card.classList.remove('--dragging');
-      });
-    }
-  }, { styles: OVERLAY_STYLES, html: innerHTML });
+export async function showMessage(page, message, { title = 'Audit Tool' } = {}) {
+  await dialog(page, div('title', `ℹ️ ${title}`), div('msg', message), actions(button('ok', 'OK', 'primary')));
 }
 
-async function removeOverlay(page) {
-  await page.evaluate(() => {
-    const el = document.getElementById('__audit-overlay');
-    if (el) el.remove();
-    const st = document.getElementById('__audit-overlay-style');
-    if (st) st.remove();
-  });
+export async function showConfirm(page, message) {
+  return await dialog(page, div('title', '❓ Bestaetigung'), div('msg', message),
+    actions(button('yes', 'Ja', 'primary'), button('no', 'Nein'))) === 'yes';
 }
 
-async function showOverlayAndWait(page, buildHTML) {
-  const callbackName = nextCallbackName('dlg');
-
-  let resolvePromise;
-  const resultPromise = new Promise((resolve) => { resolvePromise = resolve; });
-
-  try {
-    await page.exposeFunction(callbackName, (value) => {
-      resolvePromise(value);
-    });
-  } catch { /* unique name should prevent collisions */ }
-
-  const html = buildHTML(callbackName);
-  await injectOverlay(page, html);
-
-  const result = await resultPromise;
-  await removeOverlay(page);
-  return result;
-}
-
-// ── Public API ────────────────────────────────────────────────────────────────
-
-export async function showMessage(page, message, { type = 'info', title = 'Audit Tool', timeout = 0 } = {}) {
-  const icons = { info: '\u2139\uFE0F', warning: '\u26A0\uFE0F', error: '\u274C' };
-  const icon = icons[type] || icons.info;
-
-  const result = await showOverlayAndWait(page, (cb) => `
-    <div class="__audit-card">
-      <div class="__audit-title">${icon} ${escapeHTML(title)}</div>
-      <div class="__audit-msg">${escapeHTML(message)}</div>
-      <div class="__audit-actions">
-        <button class="__audit-btn __audit-btn-primary" onclick="window['${cb}']('ok')">OK</button>
-      </div>
-    </div>
-  `);
-
-  return result;
-}
-
-export async function showClickPrompt(page, label) {
-  const callbackName = nextCallbackName('click');
-
-  let resolvePromise;
-  const resultPromise = new Promise((resolve) => { resolvePromise = resolve; });
-
-  try {
-    await page.exposeFunction(callbackName, (value) => {
-      resolvePromise(JSON.parse(value));
-    });
-  } catch { /* */ }
-
-  const STABLE_DATA_ATTRS = [
-    'data-testid', 'data-id', 'data-action', 'data-key', 'data-name',
-    'data-cy', 'data-qa', 'data-element', 'data-role', 'data-type',
-  ];
-
-  // Floating card at bottom — NO dark overlay so the page stays visible and clickable
-  await page.evaluate(({ styles, label, cbName }) => {
-    const old = document.getElementById('__audit-clickprompt');
-    if (old) old.remove();
-    const oldStyle = document.getElementById('__audit-clickprompt-style');
-    if (oldStyle) oldStyle.remove();
-
-    const style = document.createElement('style');
-    style.id = '__audit-clickprompt-style';
-    style.textContent = styles + `
-      #__audit-clickprompt {
-        position: fixed !important; bottom: 24px !important; left: 50% !important;
-        transform: translateX(-50%) !important; z-index: 2147483647 !important;
-        background: #fff !important; border-radius: 12px !important;
-        padding: 20px 28px !important; max-width: 440px !important; width: 90% !important;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.25), 0 0 0 1px rgba(0,0,0,0.08) !important;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-        font-size: 14px !important; color: #333 !important;
-        pointer-events: auto !important; text-align: center !important;
-        box-sizing: border-box !important; margin: 0 !important;
-        line-height: 1.5 !important; cursor: grab !important; user-select: none !important;
-      }
-      #__audit-clickprompt.--dragging { cursor: grabbing !important; }
-      #__audit-clickprompt-title {
-        font-size: 15px !important; font-weight: 700 !important; color: #111 !important;
-        margin: 0 0 8px 0 !important; padding: 0 !important; display: block !important;
-      }
-      #__audit-clickprompt-msg {
-        font-size: 14px !important; color: #444 !important;
-        margin: 0 0 10px 0 !important; padding: 0 !important; display: block !important;
-      }
-      #__audit-click-status {
-        font-size: 13px !important; color: #6b7280 !important;
-        margin: 0 !important; padding: 0 !important; display: block !important;
-        animation: __audit-pulse 1.5s ease-in-out infinite;
-      }
-      @keyframes __audit-pulse { 0%, 100% { opacity: 0.6; } 50% { opacity: 1; } }
-    `;
-    document.head.appendChild(style);
-
-    const card = document.createElement('div');
-    card.id = '__audit-clickprompt';
-    card.innerHTML =
-      '<div id="__audit-clickprompt-title">\uD83D\uDDB1\uFE0F Klick erforderlich</div>' +
-      '<div id="__audit-clickprompt-msg">Bitte klicke den <strong style="font-weight:700 !important;">' +
-      label + '</strong>-Button auf der Seite.</div>' +
-      '<div id="__audit-click-status">Warte auf Klick...</div>';
-    document.body.appendChild(card);
-
-    // Drag handling
-    let dragging = false, startX, startY, origX, origY;
-    card.addEventListener('mousedown', (e) => {
-      dragging = true;
-      card.classList.add('--dragging');
-      const rect = card.getBoundingClientRect();
-      startX = e.clientX; startY = e.clientY;
-      origX = rect.left; origY = rect.top;
-      // Switch from bottom-centered to fixed position for free movement
-      card.style.setProperty('bottom', 'auto', 'important');
-      card.style.setProperty('left', origX + 'px', 'important');
-      card.style.setProperty('top', origY + 'px', 'important');
-      card.style.setProperty('transform', 'none', 'important');
-      e.preventDefault();
-    });
-    document.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
-      const dx = e.clientX - startX, dy = e.clientY - startY;
-      card.style.setProperty('left', (origX + dx) + 'px', 'important');
-      card.style.setProperty('top', (origY + dy) + 'px', 'important');
-    });
-    document.addEventListener('mouseup', () => {
-      if (!dragging) return;
-      dragging = false;
-      card.classList.remove('--dragging');
-    });
-  }, { styles: '', label: escapeHTML(label), cbName: callbackName });
-
-  // Install click listener
-  await page.evaluate((args) => {
-    const INTERACTIVE = ['BUTTON', 'A', 'INPUT', 'SELECT'];
-    const stableAttrs = args.stableAttrs;
-    const cbName = args.cbName;
-    const WS_RE = /\s+/;
-
-    document.addEventListener('click', function handler(e) {
-      if (e.target.closest('#__audit-clickprompt')) return;
-      document.removeEventListener('click', handler, true);
-
-      const t = e.target;
-      const el = INTERACTIVE.includes(t.tagName) || t.getAttribute('role') === 'button'
-        ? t
-        : t.closest('button, a, [role="button"], input[type="button"], input[type="submit"]') || t;
-
-      const id = el.id ? '#' + el.id : null;
-      const stableDataAttr = Array.from(el.attributes)
-        .filter(a => stableAttrs.includes(a.name))
-        .map(a => '[' + a.name + '="' + a.value + '"]')[0] || null;
-      const allDataAttrs = Array.from(el.attributes)
-        .filter(a => a.name.startsWith('data-'))
-        .map(a => '[' + a.name + '="' + a.value + '"]');
-      const classes = el.className && typeof el.className === 'string'
-        ? '.' + el.className.trim().split(WS_RE).join('.')
-        : null;
-      const tag = el.tagName.toLowerCase();
-
-      const result = {
-        selector: id || stableDataAttr || classes || tag,
-        id: el.id || null,
-        stableDataAttr,
-        allDataAttrs,
-        classes: el.className || null,
-        tag,
-        text: (el.innerText || '').trim().slice(0, 80) || null,
-      };
-
-      const status = document.getElementById('__audit-click-status');
-      if (status) {
-        status.textContent = 'Klick erkannt auf <' + tag + '> ' + (result.text || '');
-        status.style.setProperty('color', '#16a34a', 'important');
-        status.style.animation = 'none';
-      }
-
-      window[cbName](JSON.stringify(result));
-    }, { once: false, capture: true });
-  }, { stableAttrs: STABLE_DATA_ATTRS, cbName: callbackName });
-
-  const result = await resultPromise;
-  // Clean up floating card
-  await page.evaluate(() => {
-    const el = document.getElementById('__audit-clickprompt');
-    if (el) el.remove();
-    const st = document.getElementById('__audit-clickprompt-style');
-    if (st) st.remove();
-  });
-  return result;
+/**
+ * Ask how the banner can be rejected.
+ * @returns {Promise<'direct'|'two-step'|'none'>}
+ */
+export function showRejectChoice(page) {
+  return dialog(page, div('title', '❓ Bestaetigung'), div('msg', 'Ist der Ablehnen-Button direkt sichtbar?'),
+    actions(
+      button('direct', 'Ja', 'primary'),
+      button('two-step', 'Nein, erst nach Zwischenschritt'),
+      button('none', 'Keine Ablehnung möglich'),
+    ));
 }
 
 export async function showSelectorResult(page, result, label) {
   const details = [
-    result.id ? `ID: ${result.id}` : null,
-    result.tag ? `Tag: &lt;${result.tag}&gt;` : null,
-    result.text ? `Text: "${escapeHTML(result.text)}"` : null,
-    result.classes ? `Klassen: ${escapeHTML(String(result.classes))}` : null,
-    result.allDataAttrs?.length ? `Data-Attrs: ${result.allDataAttrs.join(', ')}` : null,
+    result.id && `ID: ${result.id}`,
+    result.tag && `Tag: <${result.tag}>`,
+    result.text && `Text: "${result.text}"`,
+    result.classes && `Klassen: ${result.classes}`,
+    result.allDataAttrs?.length && `Data-Attrs: ${result.allDataAttrs.join(', ')}`,
   ].filter(Boolean);
-
-  const value = await showOverlayAndWait(page, (cb) => `
-    <div class="__audit-card">
-      <div class="__audit-title">\u2705 ${escapeHTML(label)}-Selektor erkannt</div>
-      <div class="__audit-code">${escapeHTML(result.selector)}</div>
-      ${details.map(d => `<div class="__audit-detail">${d}</div>`).join('')}
-      <div class="__audit-actions">
-        <button class="__audit-btn __audit-btn-success" onclick="window['${cb}']('yes')">Verwenden</button>
-        <button class="__audit-btn __audit-btn-secondary" onclick="window['${cb}']('no')">Manuell eingeben</button>
-      </div>
-    </div>
-  `);
-
-  return { confirmed: value === 'yes' };
+  const action = await dialog(page,
+    div('title', `✅ ${label}-Selektor erkannt`),
+    div('code', result.selector),
+    ...details.map(d => div('detail', d)),
+    actions(button('yes', 'Verwenden', 'success'), button('no', 'Manuell eingeben')));
+  return { confirmed: action === 'yes' };
 }
 
-export async function showTextInput(page, label, placeholder = 'z.B. #btn-accept oder .my-class') {
-  const callbackName = nextCallbackName('input');
+export async function showCMPMatch(page, match) {
+  const action = await dialog(page,
+    div('title', '🔍 CMP erkannt'),
+    div('msg', 'Zu diesem Banner passt ein vorhandener Eintrag der Bibliothek:'),
+    div('code', `${match.name} (${match.key})`),
+    div('detail', `Accept: ${match.accept}`),
+    div('detail', `Reject: ${match.reject || (match.acceptOnly ? 'keine Ablehnung möglich' : '–')}`),
+    actions(button('use', 'Ja, verwenden', 'success'), button('new', 'Nein, neues CMP anlegen')));
+  return { useExisting: action === 'use' };
+}
 
-  let resolvePromise;
-  const resultPromise = new Promise((resolve) => { resolvePromise = resolve; });
+/** Selektor eingeben; uebernommen wird er erst, wenn er auf der Seite ein Element trifft. */
+export async function showTextInput(page, label, { placeholder = 'z.B. #btn-accept oder .my-class', firstOnly = true } = {}) {
+  const tree = (value = '', note = null, valid = false) => [
+    div('title', `✏️ ${label}`),
+    div('msg', 'Selektor manuell eingeben (wird gegen die Seite validiert):'),
+    ['input', { type: 'text', name: 'selector', value, placeholder, autofocus: true }],
+    ...(note ? [div(`note ${valid ? 'ok' : 'err'}`, note)] : []),
+    actions(
+      button('check', 'Pruefen', 'primary', { 'data-default': !valid }),
+      ...(valid ? [button('use', 'Verwenden', 'success', { 'data-default': true })] : []),
+    ),
+  ];
 
-  try {
-    await page.exposeFunction(callbackName, (value) => {
-      resolvePromise(value);
-    });
-  } catch { /* */ }
-
-  const validateName = nextCallbackName('validate');
-  try {
-    await page.exposeFunction(validateName, async (selector) => {
-      try {
-        const count = await page.locator(selector).count();
-        return JSON.stringify({ count });
-      } catch (e) {
-        return JSON.stringify({ count: 0, error: e.message });
-      }
-    });
-  } catch { /* */ }
-
-  await injectOverlay(page, `
-    <div class="__audit-card">
-      <div class="__audit-title">\u270F\uFE0F ${escapeHTML(label)}</div>
-      <div class="__audit-msg">Selektor manuell eingeben (wird gegen die Seite validiert):</div>
-      <input class="__audit-input" id="__audit-sel-input" type="text"
-             placeholder="${escapeHTML(placeholder)}" autofocus />
-      <div id="__audit-sel-status" class="__audit-status __audit-status-info" style="display:none !important;"></div>
-      <button class="__audit-btn __audit-btn-primary" id="__audit-sel-validate"
-              onclick="(async()=>{
-                const inp=document.getElementById('__audit-sel-input');
-                const st=document.getElementById('__audit-sel-status');
-                const val=inp.value.trim();
-                if(!val){st.style.setProperty('display','block','important');st.className='__audit-status __audit-status-err';st.textContent='Bitte Selektor eingeben';return;}
-                st.style.setProperty('display','block','important');st.className='__audit-status __audit-status-info';st.textContent='Pruefe...';
-                const r=JSON.parse(await window['${validateName}'](val));
-                if(r.count>0){st.className='__audit-status __audit-status-ok';st.textContent=r.count+' Element(e) gefunden';document.getElementById('__audit-sel-submit').style.setProperty('display','inline-block','important');}
-                else{st.className='__audit-status __audit-status-err';st.textContent='Kein Element gefunden'+(r.error?' ('+r.error+')':'');}
-              })()">Pruefen</button>
-      <button class="__audit-btn __audit-btn-success" id="__audit-sel-submit" style="display:none !important;"
-              onclick="window['${callbackName}'](document.getElementById('__audit-sel-input').value.trim())">Verwenden</button>
-    </div>
-  `);
-
-  await page.evaluate(() => {
-    const input = document.getElementById('__audit-sel-input');
-    if (input) input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') document.getElementById('__audit-sel-validate').click();
+  let overlay;
+  const entered = new Promise((resolve) => {
+    overlay = openOverlay(page, {
+      layout: 'modal',
+      tree: tree(),
+      onAction: async ({ action, values }) => {
+        const selector = values.selector.trim();
+        if (!selector) return overlay.update(tree('', 'Bitte Selektor eingeben'));
+        let count = 0;
+        let error = '';
+        try { count = await page.locator(selector).count(); } catch (err) { error = ` (${err.message.split('\n')[0]})`; }
+        if (!count) return overlay.update(tree(selector, `Kein Element gefunden${error}`));
+        if (action === 'use') return resolve(selector);
+        return overlay.update(tree(selector, count > 1 && firstOnly
+          ? `⚠ ${count} Elemente gefunden, geklickt wird das erste. Besser genauer eingrenzen.` : `${count} Element(e) gefunden`, true));
+      },
     });
   });
-
-  const result = await resultPromise;
-  await removeOverlay(page);
-  return result;
+  try {
+    return await Promise.race([entered, overlay.aborted]);
+  } finally {
+    await overlay.close();
+  }
 }
 
-export async function showConfirm(page, message) {
-  const value = await showOverlayAndWait(page, (cb) => `
-    <div class="__audit-card">
-      <div class="__audit-title">\u2753 Bestaetigung</div>
-      <div class="__audit-msg">${escapeHTML(message)}</div>
-      <div class="__audit-actions">
-        <button class="__audit-btn __audit-btn-primary" onclick="window['${cb}']('yes')">Ja</button>
-        <button class="__audit-btn __audit-btn-secondary" onclick="window['${cb}']('no')">Nein</button>
-      </div>
-    </div>
-  `);
-  return value === 'yes';
-}
-
-export async function showCMPMatch(page, matchedCMP) {
-  const value = await showOverlayAndWait(page, (cb) => `
-    <div class="__audit-card">
-      <div class="__audit-title">\uD83D\uDD0D CMP erkannt</div>
-      <div class="__audit-msg">Die eingegebenen Selektoren passen zu einem bekannten CMP:</div>
-      <div class="__audit-code">${escapeHTML(matchedCMP.name)} (${escapeHTML(matchedCMP.key)})</div>
-      <div class="__audit-detail">Accept: ${escapeHTML(matchedCMP.accept)}</div>
-      <div class="__audit-detail">Reject: ${escapeHTML(matchedCMP.reject)}</div>
-      <div class="__audit-actions">
-        <button class="__audit-btn __audit-btn-success" onclick="window['${cb}']('use')">Ja, verwenden</button>
-        <button class="__audit-btn __audit-btn-secondary" onclick="window['${cb}']('new')">Nein, neues CMP anlegen</button>
-      </div>
-    </div>
-  `);
-  return { useExisting: value === 'use' };
-}
+const PRIORITIES = [
+  ['1', '1 – Sehr haeufig'], ['2', '2'], ['3', '3 – Normal'], ['4', '4'], ['5', '5 – Selten'], ['7', '7'], ['9', '9 – Sehr selten'],
+];
 
 export async function showCMPNameInput(page) {
-  const callbackName = nextCallbackName('cmpname');
-
-  let resolvePromise;
-  const resultPromise = new Promise((resolve) => { resolvePromise = resolve; });
-
-  try {
-    await page.exposeFunction(callbackName, (value) => {
-      resolvePromise(value);
-    });
-  } catch { /* */ }
-
-  await injectOverlay(page, `
-    <div class="__audit-card">
-      <div class="__audit-title">\uD83D\uDCDD CMP speichern</div>
-      <div class="__audit-msg">Name:</div>
-      <input class="__audit-input" id="__audit-cmpname-input" type="text"
-             placeholder="z.B. Complianz, Cookiebot, ..." autofocus />
-      <div class="__audit-msg" style="margin-top:10px !important;">Priority (wie haeufig kommt dieses CMP vor?):</div>
-      <select id="__audit-prio-select" class="__audit-input" style="padding:6px 10px !important;">
-        <option value="1">1 – Sehr haeufig</option>
-        <option value="2">2</option>
-        <option value="3" selected>3 – Normal</option>
-        <option value="4">4</option>
-        <option value="5">5 – Selten</option>
-        <option value="7">7</option>
-        <option value="9">9 – Sehr selten</option>
-      </select>
-      <button class="__audit-btn __audit-btn-primary" style="margin-top:10px !important;"
-              onclick="(()=>{
-                const n=document.getElementById('__audit-cmpname-input').value.trim();
-                const p=document.getElementById('__audit-prio-select').value;
-                if(n) window['${callbackName}'](JSON.stringify({name:n,priority:parseInt(p,10)}));
-              })()">Speichern</button>
-    </div>
-  `);
-
-  await page.evaluate(() => {
-    const input = document.getElementById('__audit-cmpname-input');
-    if (input) input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        const v = input.value.trim();
-        if (v) input.closest('.__audit-card').querySelector('.__audit-btn').click();
-      }
-    });
+  const { values } = await askOverlay(page, {
+    layout: 'modal',
+    tree: [
+      div('title', '📝 CMP speichern'),
+      div('msg', 'Name:'),
+      ['input', { type: 'text', name: 'cmp', placeholder: 'z.B. Complianz, Cookiebot, ...', autofocus: true }],
+      div('msg', 'Priority (wie haeufig kommt dieses CMP vor?):'),
+      ['select', { name: 'priority' }, ...PRIORITIES.map(([value, text]) => ['option', { value, selected: value === '3' }, text])],
+      actions(button('save', 'Speichern', 'primary', { 'data-requires': 'cmp', 'data-default': true })),
+    ],
   });
-
-  const raw = await resultPromise;
-  await removeOverlay(page);
-  try { return JSON.parse(raw); }
-  catch { return { name: raw, priority: 3 }; }
+  return { name: values.cmp.trim(), priority: Number(values.priority) };
 }
 
-// ── Status Bar (non-blocking, red accent, with optional skip button) ─────────
+// ── Klick auf der Seite erfassen ─────────────────────────────────────────────
 
-const STATUS_BAR_STYLES = `
-  #__audit-statusbar, #__audit-statusbar * {
-    box-sizing: border-box !important; margin: 0 !important; padding: 0 !important;
-    line-height: 1.4 !important; text-transform: none !important;
-    font-style: normal !important; text-decoration: none !important;
-    float: none !important; border: none !important; outline: none !important;
-  }
-  #__audit-statusbar {
-    position: fixed !important; top: 0 !important; left: 0 !important; right: 0 !important;
-    z-index: 2147483646 !important;
-    background: linear-gradient(135deg, #450a0a 0%, #7f1d1d 50%, #991b1b 100%) !important;
-    color: #fecaca !important;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-    font-size: 13px !important; padding: 8px 16px !important;
-    display: flex !important; align-items: center !important; gap: 10px !important;
-    box-shadow: 0 2px 12px rgba(127,29,29,0.5) !important;
-    border-bottom: 2px solid #ef4444 !important;
-    width: auto !important; height: auto !important;
-    cursor: grab !important; transition: opacity 0.15s ease !important;
-  }
-  #__audit-statusbar:hover { opacity: 0.25 !important; }
-  #__audit-statusbar.--dragging { cursor: grabbing !important; opacity: 1 !important; }
-  #__audit-statusbar-spinner {
-    width: 14px !important; height: 14px !important; border: 2px solid #991b1b !important;
-    border-top-color: #ef4444 !important;
-    border-radius: 50% !important; animation: __audit-spin 0.8s linear infinite;
-    flex-shrink: 0 !important; display: block !important;
-  }
-  @keyframes __audit-spin { to { transform: rotate(360deg); } }
-  #__audit-statusbar-phase {
-    font-weight: 700 !important; color: #fca5a5 !important; white-space: nowrap !important;
-    display: inline !important; font-size: 13px !important;
-  }
-  #__audit-statusbar-detail {
-    color: #fecaca !important; flex: 1 !important; overflow: hidden !important;
-    text-overflow: ellipsis !important; white-space: nowrap !important;
-    display: block !important; font-size: 13px !important;
-  }
-  #__audit-statusbar-stats {
-    font-size: 11px !important; color: #fca5a5 !important; white-space: nowrap !important;
-    display: inline !important;
-  }
-  #__audit-statusbar-actions {
-    display: none !important; margin-left: auto !important; align-items: center !important;
-    gap: 6px !important; flex-shrink: 0 !important;
-  }
-  #__audit-statusbar-actions.--visible { display: flex !important; }
-  #__audit-cmp-select {
-    background: rgba(255,255,255,0.15) !important; color: #fecaca !important;
-    border: 1px solid rgba(255,255,255,0.3) !important; border-radius: 4px !important;
-    padding: 3px 6px !important; font-size: 11px !important; cursor: pointer !important;
-    font-family: inherit !important; max-width: 180px !important;
-    appearance: auto !important; -webkit-appearance: menulist !important;
-  }
-  #__audit-cmp-select option { background: #1c1c1c !important; color: #fecaca !important; }
-  #__audit-cmp-use-btn, #__audit-cmp-manual-btn {
-    background: rgba(255,255,255,0.15) !important; color: #fecaca !important;
-    border: 1px solid rgba(255,255,255,0.3) !important; border-radius: 4px !important;
-    padding: 3px 10px !important; font-size: 11px !important; cursor: pointer !important;
-    white-space: nowrap !important; font-family: inherit !important;
-  }
-  #__audit-cmp-use-btn:hover, #__audit-cmp-manual-btn:hover { background: rgba(255,255,255,0.25) !important; }
-  #__audit-cmp-use-btn:disabled { opacity: 0.4 !important; cursor: not-allowed !important; }
-`;
+const STABLE_DATA_ATTRS = [
+  'data-testid', 'data-id', 'data-action', 'data-key', 'data-name',
+  'data-cy', 'data-qa', 'data-element', 'data-role', 'data-type',
+];
 
-export async function showStatusBar(page, phase, detail = '') {
-  await page.evaluate(({ styles, phase, detail }) => {
-    const old = document.getElementById('__audit-statusbar');
-    if (old) old.remove();
-    const oldStyle = document.getElementById('__audit-statusbar-style');
-    if (oldStyle) oldStyle.remove();
+/** Laeuft in der Seite: beschreibt das Element des naechsten echten Klicks. */
+function describeNextClick(stableAttrs) {
+  return new Promise((resolve) => {
+    document.addEventListener('click', function handler(e) {
+      const t = e.target;
+      if (!e.isTrusted || t.closest?.('[id^="__audit"]')) return;
+      document.removeEventListener('click', handler, true);
 
-    const style = document.createElement('style');
-    style.id = '__audit-statusbar-style';
-    style.textContent = styles;
-    document.head.appendChild(style);
+      const interactive = ['BUTTON', 'A', 'INPUT', 'SELECT'].includes(t.tagName) || t.getAttribute('role') === 'button';
+      const el = interactive ? t : t.closest('button, a, [role="button"], input[type="button"], input[type="submit"]') || t;
+      const quote = (value) => value.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ');
+      const attrs = [...el.attributes].filter(a => a.name.startsWith('data-')).map(a => ({ name: a.name, css: `[${a.name}="${quote(a.value)}"]` }));
+      const stableDataAttr = attrs.find(a => stableAttrs.includes(a.name))?.css || null;
+      const byId = (node) => `#${CSS.escape(node.id)}`;
+      const classes = el.classList.length ? [...el.classList].map(c => `.${CSS.escape(c)}`).join('') : null;
+      const tag = el.localName;
+      const unique = (s) => document.querySelectorAll(s).length === 1;
 
-    const bar = document.createElement('div');
-    bar.id = '__audit-statusbar';
-    bar.innerHTML =
-      '<div id="__audit-statusbar-spinner"></div>' +
-      '<div id="__audit-statusbar-phase">' + phase + '</div>' +
-      '<div id="__audit-statusbar-detail">' + detail + '</div>' +
-      '<div id="__audit-statusbar-stats"></div>' +
-      '<div id="__audit-statusbar-actions"></div>';
-    document.body.appendChild(bar);
+      // Der Audit klickt den ersten Treffer, deshalb muss der Selektor eindeutig sein:
+      // zuerst Merkmale des Buttons, dann mit umgebendem Container, zuletzt der Pfad.
+      const own = [stableDataAttr, classes, classes && tag + classes, tag].filter(Boolean);
+      const candidates = [el.id && byId(el), ...own.slice(0, -1)].filter(Boolean);
+      const path = [];
+      for (let node = el; node && node !== document.body; node = node.parentElement) {
+        if (node !== el && node.id && unique(byId(node))) {
+          candidates.push(...own.map(s => `${byId(node)} ${s}`), [byId(node), ...path].join(' > '));
+        }
+        const twins = [...(node.parentElement?.children ?? [])].filter(n => n.localName === node.localName);
+        path.unshift(CSS.escape(node.localName) + (twins.length > 1 ? `:nth-of-type(${twins.indexOf(node) + 1})` : ''));
+      }
+      candidates.push(['body', ...path].join(' > '));
+      resolve({
+        selector: candidates.find(unique) ?? candidates.at(-1),
+        interactive: el.matches('button, a, input, select, [role="button"]'),
+        id: el.id || null,
+        stableDataAttr,
+        allDataAttrs: attrs.map(a => a.css),
+        classes: typeof el.className === 'string' ? el.className || null : null,
+        tag,
+        text: (el.innerText || '').trim().slice(0, 80) || null,
+      });
+    }, true);
+  });
+}
 
-    // Drag handling -- analog zu den Prompt-Karten. Klicks auf Buttons/Select
-    // in den Actions loesen kein Dragging aus.
-    let dragging = false, startX, startY, origX, origY;
-    bar.addEventListener('mousedown', (e) => {
-      if (e.target.closest('button, select')) return;
-      dragging = true;
-      bar.classList.add('--dragging');
-      const rect = bar.getBoundingClientRect();
-      startX = e.clientX; startY = e.clientY;
-      origX = rect.left; origY = rect.top;
-      bar.style.setProperty('right', 'auto', 'important');
-      bar.style.setProperty('width', rect.width + 'px', 'important');
-      bar.style.setProperty('left', origX + 'px', 'important');
-      bar.style.setProperty('top', origY + 'px', 'important');
-      e.preventDefault();
+/** @returns {Promise<object>} Angaben zum naechsten angeklickten Element der Seite */
+export const waitForClick = (page) => evaluateUntilDone(page, describeNextClick, STABLE_DATA_ATTRS);
+
+/**
+ * Floating prompt that captures the next click on the page.
+ * @param {string|null} noneLabel  optional button for "there is no such button"
+ * @returns {Promise<object>} element info, or { none: true }
+ */
+export async function showClickPrompt(page, label, { noneLabel = null } = {}) {
+  let overlay;
+  const none = new Promise((resolve) => {
+    overlay = openOverlay(page, {
+      layout: 'bottom',
+      tree: [
+        div('title', '🖱️ Klick erforderlich'),
+        div('msg', 'Bitte klicke den ', strong(label), '-Button auf der Seite.'),
+        div('pulse', 'Warte auf Klick...'),
+        ...(noneLabel ? [actions(button('none', noneLabel, 'outline'))] : []),
+      ],
+      onAction: () => resolve({ none: true }),
     });
-    document.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
-      const dx = e.clientX - startX, dy = e.clientY - startY;
-      bar.style.setProperty('left', (origX + dx) + 'px', 'important');
-      bar.style.setProperty('top', (origY + dy) + 'px', 'important');
-    });
-    document.addEventListener('mouseup', () => {
-      if (!dragging) return;
-      dragging = false;
-      bar.classList.remove('--dragging');
-    });
-  }, { styles: STATUS_BAR_STYLES, phase, detail });
+  });
+  try {
+    return await Promise.race([waitForClick(page), none, overlay.aborted]);
+  } finally {
+    await overlay.close();
+  }
+}
+
+/** Hinweis fuer Shadow-DOM-CMPs: Die Seite bleibt bedienbar, um den Selektor in den DevTools zu suchen. */
+export async function showShadowDomHint(page, label) {
+  await askOverlay(page, {
+    layout: 'bottom',
+    tree: [
+      div('title warn', '⚠️ Shadow DOM erkannt'),
+      div('msg', 'Klick auf ', strong(label), ' konnte nicht erfasst werden.\n'
+        + 'Bitte oeffne DevTools (F12), inspiziere den Button und kopiere den Selektor.\n'
+        + 'Klicke "Bereit", wenn du den Selektor hast.'),
+      actions(button('ready', 'Bereit', 'primary')),
+    ],
+  });
+}
+
+// ── Statusleiste ─────────────────────────────────────────────────────────────
+
+const statusBars = new WeakMap(); // page -> { overlay, phase, detail, stats, tools, onTool }
+
+const statusTree = ({ phase, detail, stats, tools }) => [
+  ['div', { class: 'grip', title: 'Verschieben' }, '⠿'],
+  div('spinner'),
+  div('name', phase),
+  div('text', detail),
+  div('stats', stats),
+  div('tools', ...tools),
+];
+
+async function openStatusBar(page, bar) {
+  bar.overlay = openOverlay(page, { layout: 'top', tree: statusTree(bar), onAction: (answer) => bar.onTool(answer) });
+  statusBars.set(page, bar);
+  await bar.overlay.ready;
 }
 
 export async function updateStatusBar(page, phase, detail = '', stats = '') {
-  await page.evaluate(({ phase, detail, stats }) => {
-    const bar = document.getElementById('__audit-statusbar');
-    if (!bar) return;
-    const phaseEl = document.getElementById('__audit-statusbar-phase');
-    const detailEl = document.getElementById('__audit-statusbar-detail');
-    const statsEl = document.getElementById('__audit-statusbar-stats');
-    if (phaseEl && phase) phaseEl.textContent = phase;
-    if (detailEl) detailEl.textContent = detail || '';
-    if (statsEl) statsEl.textContent = stats || '';
-  }, { phase, detail, stats });
+  const bar = statusBars.get(page);
+  if (!bar) return;
+  Object.assign(bar, { phase: phase || bar.phase, detail, stats });
+  await bar.overlay.update(statusTree(bar));
+}
+
+export const showStatusBar = (page, phase, detail = '') =>
+  openStatusBar(page, { phase, detail, stats: '', tools: [], onTool: () => {} });
+
+/** Zeigt die Leiste ab jetzt in einem anderen Tab. */
+export async function moveStatusBar(from, to) {
+  const bar = statusBars.get(from);
+  if (!bar) return;
+  await bar.overlay.close();
+  statusBars.delete(from);
+  await openStatusBar(to, bar);
+}
+
+async function setTools(page, tools, onTool) {
+  const bar = statusBars.get(page);
+  Object.assign(bar, { tools, onTool });
+  await bar.overlay.update(statusTree(bar));
+  return bar.overlay;
+}
+
+/** Automatischer Klick, dem die Leiste und ihre Buttons nicht im Weg stehen. */
+export async function clickPage(page, selector, { timeout }) {
+  const overlay = statusBars.get(page)?.overlay;
+  await overlay?.clickThrough(true);
+  try {
+    await page.locator(selector).first().click({ timeout });
+  } finally {
+    await overlay?.clickThrough(false);
+  }
 }
 
 /**
@@ -653,590 +289,142 @@ export async function updateStatusBar(page, phase, detail = '', stats = '') {
  * @returns {Promise<{ type: 'select', key: string } | { type: 'manual' }>}
  */
 export async function enableCMPSelect(page, cmpEntries) {
-  const callbackName = nextCallbackName('cmpsel');
-
-  let resolvePromise;
-  const resultPromise = new Promise((resolve) => { resolvePromise = resolve; });
-
-  try {
-    await page.exposeFunction(callbackName, (json) => {
-      resolvePromise(JSON.parse(json));
-    });
-  } catch { /* */ }
-
-  await page.evaluate(({ cbName, entries }) => {
-    const container = document.getElementById('__audit-statusbar-actions');
-    if (!container) return;
-
-    // Build select
-    const select = document.createElement('select');
-    select.id = '__audit-cmp-select';
-    const placeholder = document.createElement('option');
-    placeholder.textContent = '\u2014 CMP w\u00e4hlen \u2014';
-    placeholder.disabled = true;
-    placeholder.selected = true;
-    placeholder.value = '';
-    select.appendChild(placeholder);
-    for (const e of entries) {
-      const opt = document.createElement('option');
-      opt.value = e.key;
-      opt.textContent = e.name;
-      select.appendChild(opt);
-    }
-
-    // Build "Verwenden" button
-    const useBtn = document.createElement('button');
-    useBtn.id = '__audit-cmp-use-btn';
-    useBtn.textContent = 'Verwenden';
-    useBtn.disabled = true;
-
-    // Build "Manueller Modus" button
-    const manualBtn = document.createElement('button');
-    manualBtn.id = '__audit-cmp-manual-btn';
-    manualBtn.textContent = 'Manueller Modus';
-
-    // Enable "Verwenden" when a CMP is selected
-    select.addEventListener('change', () => {
-      useBtn.disabled = !select.value;
-    });
-
-    // Callbacks
-    useBtn.addEventListener('click', () => {
-      if (select.value) {
-        window[cbName](JSON.stringify({ type: 'select', key: select.value }));
-      }
-    });
-    manualBtn.addEventListener('click', () => {
-      window[cbName](JSON.stringify({ type: 'manual' }));
-    });
-
-    container.appendChild(select);
-    container.appendChild(useBtn);
-    container.appendChild(manualBtn);
-    container.classList.add('--visible');
-  }, { cbName: callbackName, entries: cmpEntries });
-
-  return resultPromise;
+  let answered;
+  const answer = new Promise((resolve) => { answered = resolve; });
+  const overlay = await setTools(page, [
+    ['select', { name: 'cmp' },
+      ['option', { value: '', disabled: true, selected: true }, '— CMP wählen —'],
+      ...cmpEntries.map(e => ['option', { value: e.key }, e.name])],
+    button('select', 'Verwenden', '', { 'data-requires': 'cmp' }),
+    button('manual', 'Manueller Modus'),
+  ], answered);
+  const { action, values } = await Promise.race([answer, overlay.aborted]);
+  await setTools(page, [], () => {});
+  return action === 'select' ? { type: 'select', key: values.cmp } : { type: 'manual' };
 }
 
-/**
- * Replace the CMP select UI with a "Manuell übernehmen" button after auto-detection.
- * Returns { overridePromise } – resolves to true when the user clicks the button.
- */
-export async function showCMPOverride(page, cmpName) {
-  const callbackName = nextCallbackName('cmpovr');
-
-  let resolveOverride;
-  const overridePromise = new Promise((resolve) => { resolveOverride = resolve; });
-
-  try {
-    await page.exposeFunction(callbackName, () => resolveOverride(true));
-  } catch { /* already exposed in this context */ }
-
-  await page.evaluate(({ name, cbName }) => {
-    const actions = document.getElementById('__audit-statusbar-actions');
-    if (!actions) return;
-    actions.innerHTML = '';
-
-    const label = document.createElement('span');
-    label.textContent = `CMP: ${name}`;
-    label.style.cssText = 'color: #fca5a5 !important; font-size: 11px !important; font-weight: 600 !important; white-space: nowrap !important;';
-
-    const btn = document.createElement('button');
-    btn.id = '__audit-cmp-override-btn';
-    btn.textContent = 'Manuell \u00fcbernehmen';
-    btn.style.cssText = 'background: rgba(255,255,255,0.15) !important; color: #fecaca !important; border: 1px solid rgba(255,255,255,0.3) !important; border-radius: 4px !important; padding: 3px 10px !important; font-size: 11px !important; cursor: pointer !important; white-space: nowrap !important; font-family: inherit !important;';
-    btn.addEventListener('mouseover', () => { btn.style.background = 'rgba(255,255,255,0.25) !important'; });
-    btn.addEventListener('mouseout', () => { btn.style.background = 'rgba(255,255,255,0.15) !important'; });
-    btn.addEventListener('click', () => {
-      window[cbName]();
-      btn.textContent = '\u2713 Manueller Modus';
-      btn.disabled = true;
-      btn.style.opacity = '0.6 !important';
-    });
-
-    actions.appendChild(label);
-    actions.appendChild(btn);
-    actions.classList.add('--visible');
-  }, { name: cmpName, cbName: callbackName });
-
-  return { overridePromise };
-}
-
-export async function removeStatusBar(page) {
-  await page.evaluate(() => {
-    const el = document.getElementById('__audit-statusbar');
-    if (el) el.remove();
-    const st = document.getElementById('__audit-statusbar-style');
-    if (st) st.remove();
+/** Zeigt die erkannte CMP mit "Manuell übernehmen"; onOverride laeuft beim Klick darauf. */
+export async function showCMPOverride(page, cmpName, onOverride) {
+  const label = ['span', {}, `CMP: ${cmpName}`];
+  await setTools(page, [label, button('override', 'Manuell übernehmen')], () => {
+    onOverride();
+    return setTools(page, [label, button('override', '✓ Manueller Modus', '', { disabled: true })], () => {});
   });
 }
 
-// ── E-Commerce Step Prompt (non-blocking floating card) ─────────────────────
+// ── Consent-Karte ────────────────────────────────────────────────────────────
 
-const ECOM_PROMPT_STYLES = `
-  #__audit-ecomprompt, #__audit-ecomprompt * {
-    box-sizing: border-box !important; margin: 0 !important; padding: 0 !important;
-    line-height: 1.5 !important; text-transform: none !important;
-    font-style: normal !important; text-decoration: none !important;
-    float: none !important; border: none !important; outline: none !important;
+/**
+ * Bittet um die Consent-Entscheidung auf der Seite und deren Bestaetigung. Die Buttons werden
+ * erst nach `enableAfter` frei: ms oder ein Promise.
+ * @param {'ACCEPT'|'REJECT'} action
+ * @returns {Promise<'done'|'none'>} 'none' = Banner bietet keine Ablehnung
+ */
+export async function showConsentCard(page, action, { title = null, enableAfter = 2000 } = {}) {
+  const accept = action === 'ACCEPT';
+  const tree = (enabled) => [
+    div('title', title || (accept ? 'Consent: Akzeptieren' : 'Consent: Ablehnen')),
+    div('msg', 'Bitte alle Cookies ', strong(accept ? 'akzeptieren' : 'ablehnen'), ', dann bestätigen:'),
+    div('actions stack',
+      button('done', !enabled ? 'Bitte warten...' : accept ? 'Cookies akzeptiert' : 'Cookies abgelehnt', 'primary', { disabled: !enabled }),
+      ...(accept ? [] : [button('none', 'Keine Ablehnung möglich', 'outline', { disabled: !enabled })])),
+  ];
+  let overlay;
+  const answered = new Promise((resolve) => {
+    overlay = openOverlay(page, { layout: 'corner', tree: tree(false), onAction: (a) => resolve(a.action) });
+  });
+  try {
+    await Promise.race([typeof enableAfter === 'number' ? wait(enableAfter) : enableAfter, overlay.aborted]);
+    await overlay.update(tree(true));
+    return await Promise.race([answered, overlay.aborted]);
+  } finally {
+    await overlay.close();
   }
-  #__audit-ecomprompt {
-    position: fixed !important; bottom: 24px !important; left: 50% !important;
-    transform: translateX(-50%) !important; z-index: 2147483647 !important;
-    background: #fff !important; border-radius: 12px !important;
-    padding: 20px 28px !important; max-width: 480px !important; width: 90% !important;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.25), 0 0 0 1px rgba(0,0,0,0.08) !important;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-    font-size: 14px !important; color: #333 !important;
-    pointer-events: auto !important;
-    box-sizing: border-box !important;
-    cursor: grab !important; user-select: none !important;
-  }
-  #__audit-ecomprompt.--dragging { cursor: grabbing !important; }
-  #__audit-ecomprompt-title {
-    font-size: 15px !important; font-weight: 700 !important; color: #111 !important;
-    margin: 0 0 8px 0 !important; padding: 0 !important; display: block !important;
-  }
-  #__audit-ecomprompt-msg {
-    font-size: 13px !important; color: #555 !important;
-    margin: 0 0 14px 0 !important; padding: 0 !important; display: block !important;
-    line-height: 1.6 !important;
-  }
-  #__audit-ecomprompt-actions {
-    display: flex !important; gap: 10px !important; margin: 0 !important; padding: 0 !important;
-  }
-  #__audit-ecomprompt-next {
-    display: inline-block !important; padding: 10px 20px !important; border: none !important;
-    border-radius: 8px !important; font-size: 13px !important; font-weight: 600 !important;
-    cursor: pointer !important; background: #2563eb !important; color: #fff !important;
-    font-family: inherit !important; transition: opacity 0.15s !important;
-  }
-  #__audit-ecomprompt-next:hover { opacity: 0.85 !important; }
-  #__audit-ecomprompt-done {
-    display: inline-block !important; padding: 10px 20px !important; border: none !important;
-    border-radius: 8px !important; font-size: 13px !important; font-weight: 600 !important;
-    cursor: pointer !important; background: #e5e7eb !important; color: #333 !important;
-    font-family: inherit !important; transition: opacity 0.15s !important;
-  }
-  #__audit-ecomprompt-done:hover { opacity: 0.85 !important; }
-`;
+}
+
+// ── E-Commerce-Schritte ──────────────────────────────────────────────────────
 
 const ECOM_STEP_INSTRUCTIONS = {
   'Kategorie-Seite': 'Navigiere zu einer Kategorie-/Listing-Seite und klicke dann "Schritt abschließen".',
   'Produkt-Seite': 'Navigiere zu einer Produktdetailseite (PDP) und klicke dann "Schritt abschließen".',
-  'Add-to-Cart': 'Klicke den "In den Warenkorb"-Button und klicke dann "Schritt abschließen".',
   'Warenkorb': 'Navigiere zum Warenkorb und klicke dann "Schritt abschließen".',
   'Checkout': 'Navigiere zum Checkout und klicke dann "Schritt abschließen".',
 };
 
 /**
- * Zeigt die Schritt-Prompt-Card und wartet auf "Schritt abschliessen"/"Audit
- * abschliessen". Wenn `context` uebergeben wird, wird zusaetzlich jeder neu
- * geoeffnete Tab im selben BrowserContext verfolgt (z.B. Produktseite oeffnet
- * sich per target="_blank" in einem neuen Tab): Callback und Prompt-Overlay
- * werden dort gespiegelt, damit der Nutzer den Schritt von dort abschliessen
- * kann. Rueckgabe: { action: 'next'|'done', page: <Page, auf der geklickt wurde> }.
+ * Schritt-Karte in allen Tabs des Kontexts: Oeffnet sich z.B. die Produktseite in einem neuen
+ * Tab, laesst sich der Schritt dort abschliessen.
+ * @returns {Promise<{ action: 'next'|'done', page }>} page = Tab, in dem geklickt wurde
  */
-export async function showEcomStepPrompt(page, stepName, stepNumber, totalSteps, options = {}, context = null) {
-  const callbackName = nextCallbackName('ecom');
-
-  let resolvePromise;
-  const resultPromise = new Promise((resolve) => { resolvePromise = resolve; });
-  let activePage = page;
-
-  const instruction = options.instruction
-    || ECOM_STEP_INSTRUCTIONS[stepName]
-    || 'Führe den Schritt aus und klicke dann "Schritt abschließen".';
-  const nextLabel = options.nextLabel || 'Schritt abschließen';
-
-  const injectArgs = {
-    styles: ECOM_PROMPT_STYLES,
-    title: '📦 Schritt ' + stepNumber + '/' + totalSteps + ': ' + escapeHTML(stepName),
-    instruction: escapeHTML(instruction),
-    nextLabel: escapeHTML(nextLabel),
-    cbName: callbackName,
-  };
-
-  // Injection function -- initial und nach jeder Navigation/neuem Tab aufgerufen
-  async function injectPrompt(targetPage) {
-    const { styles, title, instruction, nextLabel, cbName } = injectArgs;
-    await targetPage.evaluate(({ styles, title, instruction, nextLabel, cbName }) => {
-      // Guard: don't double-inject
-      if (document.getElementById('__audit-ecomprompt')) return;
-
-      const style = document.createElement('style');
-      style.id = '__audit-ecomprompt-style';
-      style.textContent = styles;
-      document.head.appendChild(style);
-
-      const card = document.createElement('div');
-      card.id = '__audit-ecomprompt';
-      card.innerHTML =
-        '<div id="__audit-ecomprompt-title">' + title + '</div>' +
-        '<div id="__audit-ecomprompt-msg">' + instruction + '</div>' +
-        '<div id="__audit-ecomprompt-actions">' +
-          '<button id="__audit-ecomprompt-next">' + nextLabel + '</button>' +
-          '<button id="__audit-ecomprompt-done">Audit abschließen</button>' +
-        '</div>';
-      document.body.appendChild(card);
-
-      // Button callbacks
-      document.getElementById('__audit-ecomprompt-next').addEventListener('click', () => {
-        window[cbName]('next');
-      });
-      document.getElementById('__audit-ecomprompt-done').addEventListener('click', () => {
-        window[cbName]('done');
-      });
-
-      // Drag handling
-      let dragging = false, startX, startY, origX, origY;
-      card.addEventListener('mousedown', (e) => {
-        if (e.target.closest('button')) return;
-        dragging = true;
-        card.classList.add('--dragging');
-        const rect = card.getBoundingClientRect();
-        startX = e.clientX; startY = e.clientY;
-        origX = rect.left; origY = rect.top;
-        card.style.setProperty('bottom', 'auto', 'important');
-        card.style.setProperty('left', origX + 'px', 'important');
-        card.style.setProperty('top', origY + 'px', 'important');
-        card.style.setProperty('transform', 'none', 'important');
-        e.preventDefault();
-      });
-      document.addEventListener('mousemove', (e) => {
-        if (!dragging) return;
-        const dx = e.clientX - startX, dy = e.clientY - startY;
-        card.style.setProperty('left', (origX + dx) + 'px', 'important');
-        card.style.setProperty('top', (origY + dy) + 'px', 'important');
-      });
-      document.addEventListener('mouseup', () => {
-        if (!dragging) return;
-        dragging = false;
-        card.classList.remove('--dragging');
-      });
-    }, { styles, title, instruction, nextLabel, cbName });
-  }
-
-  // Verfolgte Pages: die urspruengliche Page plus alle waehrenddessen neu
-  // geoeffneten Tabs im selben Context. Jede bekommt Callback + Overlay
-  // gespiegelt; "load" reinjiziert nach Navigation innerhalb der jeweiligen Page.
-  const tracked = new Map(); // page -> onLoad handler
-
-  async function attachTo(targetPage) {
-    if (tracked.has(targetPage)) return;
-    try {
-      await targetPage.exposeFunction(callbackName, (value) => {
-        activePage = targetPage;
-        resolvePromise(value);
-      });
-    } catch { /* unique name should prevent collisions, oder Page schon zu */ }
-    const onLoad = async () => {
-      try { await injectPrompt(targetPage); } catch { /* page may have been closed */ }
-    };
-    targetPage.on('load', onLoad);
-    tracked.set(targetPage, onLoad);
-    try { await injectPrompt(targetPage); } catch { /* page may not be ready yet */ }
-  }
-
-  await attachTo(page);
-
-  // Neue Tabs im selben Context verfolgen (z.B. target="_blank"-Links)
-  let onNewPage = null;
-  if (context) {
-    onNewPage = async (newPage) => {
-      try { await newPage.waitForLoadState('domcontentloaded', { timeout: 10000 }); } catch { /* */ }
-      await attachTo(newPage);
-    };
-    context.on('page', onNewPage);
-  }
-
-  const result = await resultPromise;
-
-  // Clean up: Listener und DOM auf allen verfolgten Pages entfernen
-  if (context && onNewPage) context.off('page', onNewPage);
-  for (const [trackedPage, onLoad] of tracked) {
-    trackedPage.off('load', onLoad);
-    try {
-      await trackedPage.evaluate(() => {
-        const el = document.getElementById('__audit-ecomprompt');
-        if (el) el.remove();
-        const st = document.getElementById('__audit-ecomprompt-style');
-        if (st) st.remove();
-      });
-    } catch { /* page may have navigated or closed */ }
-  }
-
-  return { action: result, page: activePage };
-}
-
-/**
- * Wait for the user to click anywhere on the page (outside our UI).
- * Shows a floating indicator with pulsing "Warte auf Klick..." and an abort button.
- * Re-injects after navigation. Returns 'click' or 'done'.
- *
- * Used for interactive Add-to-Cart: after "Bereit", the next page click = ATC.
- */
-export async function showEcomClickWait(page) {
-  const callbackName = nextCallbackName('ecomclick');
-
-  let resolvePromise;
-  const resultPromise = new Promise((resolve) => { resolvePromise = resolve; });
-  let resolved = false;
-
-  try {
-    await page.exposeFunction(callbackName, (value) => {
-      if (resolved) return;
-      resolved = true;
-      resolvePromise(value);
-    });
-  } catch { /* */ }
-
-  const injectArgs = { styles: ECOM_PROMPT_STYLES, cbName: callbackName };
-
-  async function inject() {
-    const { styles, cbName } = injectArgs;
-    await page.evaluate(({ styles, cbName }) => {
-      if (document.getElementById('__audit-ecomprompt')) return;
-
-      const oldStyle = document.getElementById('__audit-ecomprompt-style');
-      if (oldStyle) oldStyle.remove();
-
-      const style = document.createElement('style');
-      style.id = '__audit-ecomprompt-style';
-      style.textContent = styles + `
-        #__audit-ecomprompt-status {
-          font-size: 13px !important; color: #6b7280 !important;
-          margin: 0 0 12px 0 !important; padding: 0 !important; display: block !important;
-          animation: __audit-ecom-pulse 1.5s ease-in-out infinite;
-        }
-        @keyframes __audit-ecom-pulse { 0%, 100% { opacity: 0.6; } 50% { opacity: 1; } }
-      `;
-      document.head.appendChild(style);
-
-      const card = document.createElement('div');
-      card.id = '__audit-ecomprompt';
-      card.innerHTML =
-        '<div id="__audit-ecomprompt-title">\uD83D\uDDB1\uFE0F Klick erforderlich</div>' +
-        '<div id="__audit-ecomprompt-msg">Dein n\u00E4chster Klick auf der Seite wird als Add-to-Cart erfasst.</div>' +
-        '<div id="__audit-ecomprompt-status">Warte auf Klick...</div>' +
-        '<div id="__audit-ecomprompt-actions">' +
-          '<button id="__audit-ecomprompt-done">Audit abschlie\u00DFen</button>' +
-        '</div>';
-      document.body.appendChild(card);
-
-      document.getElementById('__audit-ecomprompt-done').addEventListener('click', () => {
-        window[cbName]('done');
-      });
-
-      // Click listener – any click outside our UI = ATC click
-      document.addEventListener('click', function handler(e) {
-        if (e.target.closest('#__audit-ecomprompt')) return;
-        if (e.target.closest('#__audit-statusbar')) return;
-        document.removeEventListener('click', handler, true);
-
-        const status = document.getElementById('__audit-ecomprompt-status');
-        if (status) {
-          status.textContent = 'Klick erkannt \u2013 sammle Daten...';
-          status.style.setProperty('color', '#16a34a', 'important');
-          status.style.animation = 'none';
-        }
-
-        // Call back to Node BEFORE navigation can destroy the page
-        window[cbName]('click');
-      }, { capture: true });
-
-      // Drag handling
-      let dragging = false, startX, startY, origX, origY;
-      card.addEventListener('mousedown', (e) => {
-        if (e.target.closest('button')) return;
-        dragging = true;
-        card.classList.add('--dragging');
-        const rect = card.getBoundingClientRect();
-        startX = e.clientX; startY = e.clientY;
-        origX = rect.left; origY = rect.top;
-        card.style.setProperty('bottom', 'auto', 'important');
-        card.style.setProperty('left', origX + 'px', 'important');
-        card.style.setProperty('top', origY + 'px', 'important');
-        card.style.setProperty('transform', 'none', 'important');
-        e.preventDefault();
-      });
-      document.addEventListener('mousemove', (e) => {
-        if (!dragging) return;
-        const dx = e.clientX - startX, dy = e.clientY - startY;
-        card.style.setProperty('left', (origX + dx) + 'px', 'important');
-        card.style.setProperty('top', (origY + dy) + 'px', 'important');
-      });
-      document.addEventListener('mouseup', () => {
-        if (!dragging) return;
-        dragging = false;
-        card.classList.remove('--dragging');
-      });
-    }, { styles, cbName });
-  }
-
-  await inject();
-
-  // Re-inject after navigation (click listener needs to be re-installed too)
-  const onLoad = async () => {
-    if (resolved) return;
-    try { await inject(); } catch { /* page may close */ }
-  };
-  page.on('load', onLoad);
-
-  const result = await resultPromise;
-
-  page.off('load', onLoad);
-  try {
-    await page.evaluate(() => {
-      const el = document.getElementById('__audit-ecomprompt');
-      if (el) el.remove();
-      const st = document.getElementById('__audit-ecomprompt-style');
-      if (st) st.remove();
-    });
-  } catch { /* page may have navigated */ }
-
-  return result;
-}
-
-// ── Consent Card (manual consent fallback for audit.js) ─────────────────────
-
-/**
- * Shows a small draggable card asking the user to manually accept/reject cookies.
- * Button is disabled for 2s settle time, then enabled. Returns a Promise that
- * resolves when the user clicks the confirm button.
- */
-export async function showConsentCard(page, action) {
-  const callbackName = nextCallbackName('consent');
-  const isAccept = action === 'ACCEPT';
-  const title = isAccept ? 'Consent: Akzeptieren' : 'Consent: Ablehnen';
-  const msg = isAccept
-    ? 'Bitte alle Cookies <b>akzeptieren</b>, dann best\u00e4tigen:'
-    : 'Bitte alle Cookies <b>ablehnen</b>, dann best\u00e4tigen:';
-  const btnLabel = isAccept ? 'Cookies akzeptiert' : 'Cookies abgelehnt';
-
-  let resolveConsent;
-  const consentPromise = new Promise((resolve) => { resolveConsent = resolve; });
-
-  await page.exposeFunction(callbackName, () => {
-    resolveConsent();
+export async function showEcomStepPrompt(page, stepName, stepNumber, totalSteps, { instruction, nextLabel } = {}) {
+  return askOverlay(page, {
+    layout: 'bottom',
+    allTabs: true,
+    tree: [
+      div('title', `📦 Schritt ${stepNumber}/${totalSteps}: ${stepName}`),
+      div('msg', instruction || ECOM_STEP_INSTRUCTIONS[stepName]),
+      actions(button('next', nextLabel || 'Schritt abschließen', 'primary'), button('done', 'Audit abschließen')),
+    ],
   });
-
-  await page.evaluate(({ title, msg, btnLabel, cbName }) => {
-    const style = document.createElement('style');
-    style.id = '__audit-consent-style';
-    style.textContent = `
-      #__audit-consent-card {
-        position: fixed !important; bottom: 24px !important; right: 24px !important;
-        z-index: 2147483647 !important;
-        background: #fff !important; border-radius: 12px !important;
-        padding: 20px 24px !important; max-width: 360px !important; width: auto !important;
-        box-shadow: 0 8px 32px rgba(0,0,0,0.25), 0 0 0 1px rgba(0,0,0,0.08) !important;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-        font-size: 14px !important; color: #333 !important;
-        box-sizing: border-box !important; margin: 0 !important;
-        line-height: 1.5 !important; cursor: grab !important; user-select: none !important;
-      }
-      #__audit-consent-card.--dragging { cursor: grabbing !important; }
-      #__audit-consent-title {
-        font-size: 15px !important; font-weight: 700 !important; color: #111 !important;
-        margin: 0 0 8px 0 !important; display: block !important;
-      }
-      #__audit-consent-msg {
-        font-size: 13px !important; color: #555 !important;
-        margin: 0 0 14px 0 !important; display: block !important;
-      }
-      #__audit-consent-btn {
-        background: #2563eb !important; color: #fff !important; border: none !important;
-        border-radius: 8px !important; padding: 10px 20px !important;
-        font-size: 14px !important; font-weight: 600 !important; cursor: pointer !important;
-        display: block !important; width: 100% !important; text-align: center !important;
-      }
-      #__audit-consent-btn:hover:not(:disabled) { background: #1d4ed8 !important; }
-      #__audit-consent-btn:disabled { background: #9ca3af !important; cursor: default !important; pointer-events: none !important; }
-      #__audit-consent-btn.--ready { background: #2563eb !important; cursor: pointer !important; pointer-events: auto !important; }
-    `;
-    document.head.appendChild(style);
-
-    const card = document.createElement('div');
-    card.id = '__audit-consent-card';
-    card.innerHTML =
-      '<div id="__audit-consent-title">' + title + '</div>' +
-      '<div id="__audit-consent-msg">' + msg + '</div>' +
-      '<button id="__audit-consent-btn" disabled>Bitte warten...</button>';
-    document.body.appendChild(card);
-
-    // Enable button after 2s settle time
-    setTimeout(() => {
-      const btn = document.getElementById('__audit-consent-btn');
-      if (btn) {
-        btn.disabled = false;
-        btn.classList.add('--ready');
-        btn.textContent = btnLabel;
-      }
-    }, 2000);
-
-    document.getElementById('__audit-consent-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      const btn = document.getElementById('__audit-consent-btn');
-      if (!btn.classList.contains('--ready')) return;
-      btn.disabled = true;
-      btn.classList.remove('--ready');
-      btn.textContent = 'OK – weiter...';
-      btn.style.setProperty('background', '#22c55e', 'important');
-      window[cbName]();
-    });
-
-    // Drag handling
-    let dragging = false, startX, startY, origX, origY;
-    card.addEventListener('mousedown', (e) => {
-      if (e.target.id === '__audit-consent-btn') return;
-      dragging = true;
-      card.classList.add('--dragging');
-      const rect = card.getBoundingClientRect();
-      startX = e.clientX; startY = e.clientY;
-      origX = rect.left; origY = rect.top;
-      card.style.setProperty('bottom', 'auto', 'important');
-      card.style.setProperty('right', 'auto', 'important');
-      card.style.setProperty('left', origX + 'px', 'important');
-      card.style.setProperty('top', origY + 'px', 'important');
-      e.preventDefault();
-    });
-    document.addEventListener('mousemove', (e) => {
-      if (!dragging) return;
-      card.style.setProperty('left', (origX + e.clientX - startX) + 'px', 'important');
-      card.style.setProperty('top', (origY + e.clientY - startY) + 'px', 'important');
-    });
-    document.addEventListener('mouseup', () => {
-      if (!dragging) return;
-      dragging = false;
-      card.classList.remove('--dragging');
-    });
-  }, { title, msg, btnLabel, cbName: callbackName });
-
-  return consentPromise;
 }
 
 /**
- * Removes the consent card from the page.
+ * Wartet auf den Add-to-Cart-Klick des Nutzers.
+ * @param {Promise} clicked - naechster Klick auf der Seite (collector.nextClick())
+ * @returns {Promise<'click'|'done'>}
  */
-export async function removeConsentCard(page) {
-  await page.evaluate(() => {
-    const card = document.getElementById('__audit-consent-card');
-    const style = document.getElementById('__audit-consent-style');
-    if (card) card.remove();
-    if (style) style.remove();
-  }).catch(() => {});
+export async function showEcomClickWait(page, clicked) {
+  let overlay;
+  const done = new Promise((resolve) => {
+    overlay = openOverlay(page, {
+      layout: 'bottom',
+      tree: [
+        div('title', '🖱️ Klick erforderlich'),
+        div('msg', 'Dein nächster Klick auf der Seite wird als Add-to-Cart erfasst.'),
+        div('pulse', 'Warte auf Klick...'),
+        actions(button('done', 'Audit abschließen')),
+      ],
+      onAction: () => resolve('done'),
+    });
+  });
+  try {
+    return await Promise.race([clicked.then(() => 'click'), done, overlay.aborted]);
+  } finally {
+    await overlay.close();
+  }
 }
 
-// ── Utility ──────────────────────────────────────────────────────────────────
+// ── Flow-Recorder ────────────────────────────────────────────────────────────
 
-function escapeHTML(str) {
-  if (!str) return '';
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+/**
+ * Phasen-Karte des Flow-Recorders in allen Tabs; wartet auf "Aufnahme beenden".
+ * @param {{ subtitle: string, phases: {id, label}[], onPhase: (id: string) => void }} options
+ */
+export function openPhaseCard(page, { subtitle, phases, onPhase }) {
+  const reached = new Set();
+  let current = 'start';
+  const tree = () => [
+    div('title', 'Flow-Recorder'),
+    div('detail', subtitle),
+    div('msg', 'Phase: ', strong(current)),
+    div('actions stack',
+      ...phases.map(p => button(p.id, p.label, `phase${reached.has(p.id) ? ' done' : ''}`)),
+      button('__finish', 'Aufnahme beenden', 'danger')),
+  ];
+  let overlay;
+  const finished = new Promise((resolve) => {
+    overlay = openOverlay(page, {
+      layout: 'corner',
+      allTabs: true,
+      tree: tree(),
+      onAction: ({ action }) => {
+        if (action === '__finish') return resolve();
+        current = action;
+        reached.add(action);
+        onPhase(action);
+        return overlay.update(tree());
+      },
+    });
+  });
+  return { finished: Promise.race([finished, overlay.aborted]).finally(() => overlay.close()) };
 }

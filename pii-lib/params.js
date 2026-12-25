@@ -49,9 +49,14 @@ export function parseMultipart(text) {
   const m = /^--([^\r\n]+)\r?\n/.exec(text);
   if (!m || !/Content-Disposition:\s*form-data/i.test(text)) return null;
   const out = {};
+  // Headers and value are separated first, and the name is matched per header line: one
+  // regex over the whole part takes quadratic time on bodies that repeat the header.
   for (const part of text.split('--' + m[1])) {
-    const p = /Content-Disposition:\s*form-data;\s*name="([^"]*)"[^\r\n]*\r?\n(?:[^\r\n]+\r?\n)*\r?\n([\s\S]*?)\r?\n?$/i.exec(part);
-    if (p && !(p[1] in out)) out[p[1]] = p[2];
+    const blank = /\r?\n\r?\n/.exec(part);
+    if (!blank) continue;
+    const name = /^Content-Disposition:\s*form-data;\s*name="([^"\r\n]*)"/im.exec(part.slice(0, blank.index))?.[1];
+    if (name === undefined || Object.hasOwn(out, name)) continue;
+    out[name] = part.slice(blank.index + blank[0].length).replace(/\r?\n$/, '');
   }
   return out;
 }

@@ -73,13 +73,6 @@
     "priority": 1,
     "learnedAt": "2026-02-23T09:00:51.092Z"
   },
-  "none": {
-    "name": "None",
-    "accept": ".woocommerce-store-notice__dismiss-link",
-    "reject": ".woocommerce-store-notice__dismiss-link",
-    "shadowDom": true,
-    "learnedAt": "2026-02-23T10:11:47.342Z"
-  },
   "borlabs-cookie": {
     "name": "Borlabs Cookie",
     "accept": "button.brlbs-btn-accept-all",
@@ -414,7 +407,7 @@
   "mediawiki": {
     "name": "MediaWiki CookieWarning",
     "accept": ".mw-cookiewarning-dismiss",
-    "reject": ".mw-cookiewarning-dismiss",
+    "reject": null,
     "detect": [
       ".mw-cookiewarning-container"
     ],
@@ -424,7 +417,7 @@
   "magento-1": {
     "name": "Magento 1 Cookie Restriction",
     "accept": "#btn-cookie-allow",
-    "reject": "#btn-cookie-allow",
+    "reject": null,
     "detect": [
       ".notice-cookie-block",
       ".cookie-restriction-notice"
@@ -1025,7 +1018,7 @@
   "secureprivacy": {
     "name": "SecurePrivacy",
     "accept": "a.sp-cookie-allow",
-    "reject": "a.sp-cookie-allow",
+    "reject": null,
     "detect": [
       "a.sp-cookie-allow"
     ],
@@ -1086,7 +1079,7 @@
   "cookie-cracker": {
     "name": "Cookie Cracker",
     "accept": "[data-accept=\"all\"]",
-    "reject": "[data-accept=\"all\"]",
+    "reject": null,
     "detect": [
       "p.cc-cookie-buttons"
     ],
@@ -1111,7 +1104,7 @@
   "dnn-cookie-consent": {
     "name": "DNN Cookie Consent",
     "accept": "a.cc_btn.cc_btn_accept_all",
-    "reject": "a.cc_btn.cc_btn_accept_all",
+    "reject": null,
     "detect": [
       "div.cc_banner.cc_container"
     ],
@@ -1124,7 +1117,7 @@
   "enzuzo": {
     "name": "Enzuzo",
     "accept": "a#agree",
-    "reject": "a#agree",
+    "reject": null,
     "detect": [
       "p#cookiePolicy"
     ],
@@ -1149,7 +1142,7 @@
   "eu-cookie-directive-lite": {
     "name": "EU Cookie Directive Lite",
     "accept": "div#continue_button",
-    "reject": "div#continue_button",
+    "reject": null,
     "detect": [
       "div#cookieMessageContainer"
     ],
@@ -1162,7 +1155,7 @@
   "eu-cookie-law": {
     "name": "EU Cookie Law",
     "accept": "button#pea_cook_btn",
-    "reject": "button#pea_cook_btn",
+    "reject": null,
     "detect": [
       "#pea_cook_btn"
     ],
@@ -1175,7 +1168,7 @@
   "gdpr-cookie-consent": {
     "name": "GDPR Cookie Consent",
     "accept": "div.wpgdpr_button.gdprAcptBtn",
-    "reject": "div.wpgdpr_button.gdprAcptBtn",
+    "reject": null,
     "detect": [
       "div.wpgdpr_actions"
     ],
@@ -1188,7 +1181,7 @@
   "gdpr-tools": {
     "name": "GDPR Tools",
     "accept": "a.GDPR-tools-consent__btn.accept_btn",
-    "reject": "a.GDPR-tools-consent__btn.accept_btn",
+    "reject": null,
     "detect": [
       "div.GDPR-tools-consent"
     ],
@@ -1237,7 +1230,7 @@
   "ka-cookies": {
     "name": "KA Cookies",
     "accept": "button#ka-cookies-button-accept",
-    "reject": "#ka-cookies-button-settings",
+    "reject": null,
     "detect": [
       "div.ka-cookies-buttons"
     ],
@@ -1261,7 +1254,7 @@
   "oil-js": {
     "name": "Oil.js",
     "accept": "button.as-oil__btn.as-oil__btn-optin",
-    "reject": "button.as-oil__btn.as-oil__btn-optin",
+    "reject": null,
     "detect": [
       ".as-oil__btn-optin"
     ],
@@ -1276,7 +1269,7 @@
     "accept": "a.cc-btn.cc-allow-all",
     "reject": "a.cc-btn.cc-deny",
     "detect": [
-      "div#cookieconsent:body"
+      "div#cookieconsent\\:body"
     ],
     "shadowDom": false,
     "priority": 4,
@@ -1286,7 +1279,7 @@
   "simple-cookie-notification-bar": {
     "name": "Simple Cookie Notification Bar",
     "accept": "a#scnb-cookie-accept",
-    "reject": "a#scnb-cookie-accept",
+    "reject": null,
     "detect": [
       "div#scnb-cookie-bar"
     ],
@@ -1299,7 +1292,7 @@
   "simple-gdpr-cookie-compliance": {
     "name": "Simple GDPR Cookie Compliance",
     "accept": "button#sgcc-accept-button",
-    "reject": "button#sgcc-accept-button",
+    "reject": null,
     "detect": [
       "div.cookie-compliance-button-block"
     ],
@@ -1312,7 +1305,7 @@
   "wf-cookie-consent": {
     "name": "WF Cookie Consent",
     "accept": "a#cookieChoiceDismiss",
-    "reject": "a#cookieChoiceDismiss",
+    "reject": null,
     "detect": [
       "div#cookieChoiceInfo"
     ],
@@ -1325,7 +1318,7 @@
   "dsgvo-tools-cookie-hinweis": {
     "name": "DSGVO Tools Cookie Hinweis",
     "accept": "#fhw_cookiehinweis .mainbutton",
-    "reject": "#fhw_cookiehinweis .mainbutton",
+    "reject": null,
     "detect": [
       "div#fhw_cookiehinweis"
     ],
@@ -1350,7 +1343,7 @@
   "be-gdpr": {
     "name": "BE GDPR",
     "accept": ".be-gdpr-cookie-notice-button",
-    "reject": ".be-gdpr-cookie-notice-button",
+    "reject": null,
     "detect": [
       "[class*=\"be-gdpr-cookie-notice\"]"
     ],

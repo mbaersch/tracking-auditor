@@ -9,7 +9,7 @@ import { readFileSync, readdirSync, existsSync } from 'fs';
 import { resolve, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import vm from 'vm';
-import { matchRequest, extractFirstPartyCollectMatches, extractStapeMatches } from '../lib/tracking-classify.js';
+import { analyzeRequests } from '../lib/tracking-classify.js';
 import { parseRequestsAsync } from '../pii-lib/index.js';
 import { parseStapeDataClient } from '../pii-lib/stapedata.js';
 
@@ -34,9 +34,7 @@ const fehler = [];
 
 // ── Auditor: tracking-vendors.json (inkl. First-Party und Stape-Tunnel) ──────────
 function auditor(r) {
-  const m = matchRequest(r.url, SEITE)
-    || extractFirstPartyCollectMatches([r.url], SEITE)[0]
-    || extractStapeMatches([{ url: r.url, postData: r.body ?? null }], SEITE)[0];
+  const [m] = analyzeRequests([{ url: r.url, postData: r.body ?? null }], SEITE).trackers;
   return m && m.key ? (VENDOR[m.key] || m.key) : '–';
 }
 

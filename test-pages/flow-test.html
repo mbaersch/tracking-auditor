@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <title>Flow-Recorder-Test – Tracking Auditor</title>
+</head>
+<body>
+  <h1>Testseite fuer den Flow-Recorder</h1>
+  <p>Der Button sendet einen GA4-Hit.</p>
+  <button id="hit" onclick="fetch('/g/collect?v=2&tid=G-FAKE12345&cid=test&en=begin_checkout').catch(() => {})">Checkout-Hit</button>
+</body>
+</html>
