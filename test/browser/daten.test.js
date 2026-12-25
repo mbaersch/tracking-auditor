@@ -25,10 +25,12 @@ const SEITE = `<!DOCTYPE html><meta charset="utf-8">
   };
 </script>`;
 
-test('Audit mit schwierigem dataLayer: vollstaendig und ohne Geheimnisse', { timeout: 60_000 }, async () => {
+test('Audit mit schwierigem dataLayer: vollstaendig und ohne Geheimnisse', { timeout: 120_000 }, async () => {
   await mitServer({
     '/': (req, res) => res.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'sid=geheim-session; HttpOnly' }).end(SEITE),
-    '/korb': '<script>dataLayer = [{ event: "korb", werkzeug: Object.getOwnPropertyNames(window).filter(k => k.startsWith("__audit")) }]</script>',
+    // Langsamer als das Klick-Timeout des Bedieners
+    '/korb': (req, res) => setTimeout(() => res.writeHead(200, { 'content-type': 'text/html' })
+      .end('<script>dataLayer = [{ event: "korb", werkzeug: Object.getOwnPropertyNames(window).filter(k => k.startsWith("__audit")) }]</script>'), 1500),
     '/hit': 'ok',
   }, async (basis) => {
     const { code, out } = await starte('audit.js', [

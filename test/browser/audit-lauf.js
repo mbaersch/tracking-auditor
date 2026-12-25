@@ -12,6 +12,7 @@ export function starte(skript, args, schritte = []) {
   return new Promise((ok, fail) => {
     const p = spawn(process.execPath, ['--import', new URL('./bediener.js', import.meta.url).href, ROOT + skript, ...args], {
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 200_000, // sonst bleibt nach einem Test-Timeout das Browserfenster offen
       env: { ...process.env, BEDIENUNG: JSON.stringify(schritte) },
     });
     let out = '';

@@ -25,7 +25,13 @@ function* buttons(node) {
   for (const kind of node.children ?? []) yield* buttons(kind);
 }
 
-async function mitDom(page, fn) {
+// Waehrend ein Tab laedt oder schliesst, kann eine CDP-Anfrage ohne Antwort bleiben.
+const mitDom = (page, fn) => Promise.race([
+  leseDom(page, fn),
+  wait(5000).then(() => { throw new Error('Tab antwortet nicht'); }),
+]);
+
+async function leseDom(page, fn) {
   const cdp = await page.context().newCDPSession(page);
   try {
     const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
@@ -51,6 +57,7 @@ export async function klickeKarte(page, text, { timeout = 15_000 } = {}) {
   throw new Error(`Kein klickbarer Button "${text}" gefunden`);
 }
 
+const SCHRITT_LIMIT = 120_000;
 const schritte = JSON.parse(process.env.BEDIENUNG || '[]');
 if (schritte.length) {
   const tabs = [];
@@ -70,7 +77,11 @@ if (schritte.length) {
     if (!tab) throw new Error('kein Tab');
     if (warte && !(await kartenText(tab)).includes(warte)) throw new Error('noch nicht da');
     if (karte) await klickeKarte(tab, karte, { timeout: 1000 });
-    if (seite) await tab.click(seite, { timeout: 1000 });
+    if (seite) {
+      // Nur das Warten wiederholen: Ein Klick mit knappem Timeout kann trotz Fehler schon gewirkt haben.
+      await tab.click(seite, { timeout: 1000, trial: true });
+      await tab.click(seite);
+    }
     if (tippe) await tab.keyboard.type(tippe);
     if (oeffne) await tab.goto(new URL(oeffne, tab.url()).href);
     if (schliesse) await tab.close();
@@ -78,9 +89,15 @@ if (schritte.length) {
   (async () => {
     for (const schritt of schritte) {
       // Der naechste Schritt gelingt erst, wenn das Skript so weit ist.
+      let grund = 'keine Antwort';
+      const limit = setTimeout(() => {
+        console.error(`  [Bediener] Abbruch, Schritt gelingt nicht: ${JSON.stringify(schritt)} (${grund})`);
+        process.exit(1);
+      }, SCHRITT_LIMIT);
       for (;;) {
-        try { await bediene(schritt); break; } catch { await wait(200); }
+        try { await bediene(schritt); break; } catch (err) { grund = err.message.split('\n')[0]; await wait(200); }
       }
+      clearTimeout(limit);
       console.log(`  [Bediener] ${JSON.stringify(schritt)}`);
       await wait(500);
     }
