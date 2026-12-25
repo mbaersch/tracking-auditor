@@ -423,6 +423,10 @@ Inhalte der Website sind im Report maskiert (kein HTML, keine eingeschleusten Bi
 
 ## Changelog
 
+### 2026-12-25 -- Parser aus der Extension uebernommen
+- **Meta:** Unverschluesselt gesendete Nutzerdaten (z.B. `ud[em]=name@example.com`) erscheinen als "Klartext", bisher als "gehasht". Leere Felder zaehlen nicht mehr als Nutzerdaten.
+- **LinkedIn / Multipart:** Manipulierte Request-Bodies koennen Speicher und Rechenzeit nicht mehr ueberlasten (Entpacken endet bei 5 MB).
+
 ### 2026-12-24 -- CMP einlernen und erkennen
 - **`learn.js`** speichert nur noch Selektoren, die genau den geklickten Button treffen und nach dem Neuladen der Seite noch gelten. IDs und Klassen mit Sonderzeichen (z.B. Tailwind) ergaben bisher ungueltige Selektoren. Von Hand eingegebene Selektoren mit mehreren Treffern bekommen eine Warnung.
 - Der Abgleich mit vorhandenen Eintraegen prueft den Banner auf der Seite statt aehnlicher Selektortexte und fragt nicht mehr fuer jeden zufaelligen Treffer nach. Neu: `--library`.

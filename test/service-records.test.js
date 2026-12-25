@@ -50,3 +50,15 @@ test('Enhanced Conversions: "hashed email" nur bei gehashter E-Mail', async () =
   assert.equal((await ec(ga4(`em=tv.1~em.${HASH}`))).hasHashedEmail, true);
   assert.equal((await ec(ga4(`em=tv.1~pn.${HASH}`))).hasHashedEmail, false);
 });
+
+test('hashLabel: Meta-Klartext wird gemeldet, auch neben einer Maske', async () => {
+  const meta = async (felder) => {
+    const [rec] = await parseRequestsAsync(`https://www.facebook.com/tr/?id=1&ev=Lead&${felder}`, null, 'https://www.example.com/');
+    return hashLabel(piiFromRecord(rec));
+  };
+  const hash = 'a'.repeat(64);
+  assert.equal(await meta('ud[em]=max@example.com&cud[em]=***@*******.***'), 'Klartext');
+  assert.equal(await meta(`ud[em]=max@example.com&ud[ph]=${hash}`), 'teils Klartext');
+  assert.equal(await meta(`ud[em]=${hash}&cud[em]=***@*******.***`), 'gehasht');
+  assert.equal(await meta('cud[em]=***@*******.***'), null);
+});

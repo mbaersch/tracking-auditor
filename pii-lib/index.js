@@ -122,7 +122,7 @@ const HASH_BUCKETS = new Set(['email', 'phone', 'name', 'firstName', 'lastName',
 
 // Hash-Zustand der Identifier eines Records. GA4 fuehrt user_data und den em-Token in
 // piiFields zusammen, alle anderen Parser tragen dieselbe Feldform in userData.
-// Reine Masken (Meta cud/ncud) sind weder Hash noch Klartext.
+// Reine Masken (Meta cud/ncud) sind weder Hash noch Klartext; `plain` meldet Klartext neben einer Maske.
 function hashState(rec) {
   const state = { hashed: false, plain: false, emailHashed: false };
   for (const f of Object.values(rec.piiFields || rec.userData || {})) {
@@ -130,7 +130,7 @@ function hashState(rec) {
     if (f.hashed) {
       state.hashed = true;
       if (f.bucket === 'email') state.emailHashed = true;
-    } else if (!f.mask && !f.normalizedMask) {
+    } else if (f.plain || (!f.mask && !f.normalizedMask)) {
       state.plain = true;
     }
   }
