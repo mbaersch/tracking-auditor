@@ -24,7 +24,7 @@ const SEITE = ref.seite;
 
 // Namen je Werkzeug auf gemeinsame Kennungen abbilden
 const VENDOR = { 'google-ads': 'googleads', 'meta-pixel': 'meta', 'tiktok-pixel': 'tiktok', 'pinterest-tag': 'pinterest',
-  'linkedin-insight': 'linkedin', 'microsoft-ads': 'uet', 'reddit-pixel': 'reddit', 'openai-pixel': 'openai', 'snapchat-pixel': 'snapchat' };
+  'linkedin-insight': 'linkedin', 'microsoft-ads': 'uet', 'reddit-pixel': 'reddit', 'openai-pixel': 'openai', 'snapchat-pixel': 'snapchat', 'seznam-sem': 'seznam' };
 const ECV = { ga: 'ga4', ads: 'googleads', bing: 'uet', stape: 'stape-data' };
 const STAGE = { 'GA4': 'ga4', 'GA4 Begleit': 'ga4*', 'GA4 Measurement Protocol': 'ga4-mp', 'Google Ads': 'googleads', 'Floodlight': 'floodlight',
   'Meta': 'meta', 'Microsoft Ads': 'uet', 'Microsoft Ads Insights': 'uet*', 'Microsoft Clarity': 'clarity', 'OpenAI Ads': 'openai',

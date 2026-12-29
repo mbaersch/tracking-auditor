@@ -255,14 +255,14 @@
   }
  },
  "seznam-sem-script": {
-  "auditor": "seznam-sem",
+  "auditor": "seznam",
   "parser": {
    "wert": "–",
-   "grund": "nur URL-Praesenz im Auditor; noch kein SEM-Parser in der Extension"
+   "grund": "Loader, kein Event"
   },
   "validator": {
    "wert": "–",
-   "grund": "SEM noch nicht abgedeckt; nur Praesenz im Auditor"
+   "grund": "Loader, kein Event"
   },
   "stage": {
    "wert": "–",
@@ -270,14 +270,23 @@
   }
  },
  "seznam-sem-pageview": {
-  "auditor": "seznam-sem",
-  "parser": {
-   "wert": "–",
-   "grund": "nur URL-Praesenz im Auditor; noch kein SEM-Parser in der Extension"
-  },
+  "auditor": "seznam",
+  "parser": "seznam",
   "validator": {
    "wert": "–",
-   "grund": "SEM noch nicht abgedeckt; nur Praesenz im Auditor"
+   "grund": "SEM noch nicht abgedeckt"
+  },
+  "stage": {
+   "wert": "–",
+   "grund": "SEM noch nicht abgedeckt; keine Stage-Regel"
+  }
+ },
+ "seznam-sem-purchase": {
+  "auditor": "seznam",
+  "parser": "seznam",
+  "validator": {
+   "wert": "–",
+   "grund": "SEM noch nicht abgedeckt"
   },
   "stage": {
    "wert": "–",

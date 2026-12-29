@@ -251,7 +251,7 @@ Beispiel-Report: [Tracking-Vergleich](examples/compare-example-report.md)
 
 Waehrend `compare.js` zwei URLs **synchron in einem Lauf** vergleicht, dient der Flow-Vergleich dem **Vorher/Nachher ueber die Zeit** (z.B. GTM-/Consent-/Server-Side-Umstellung): Baseline jetzt aufzeichnen, nach der Umstellung erneut, dann das Delta bestimmen. Der Schwerpunkt liegt auf einem **mehrstufigen Checkout-Flow** (Startseite -> Produkt -> Warenkorb -> Checkout -> Adresse) und dem **Nachweis, welche personenbezogenen Felder (E-Mail, Telefon, Name, Adresse) an welchen Vendor** gehen -- inklusive gehashter Formen (Meta/TikTok Advanced Matching, GA4/Ads Enhanced Conversions).
 
-Die PII-/Event-Erkennung nutzt die vendored Parser unter `pii-lib/` (Snapshot aus der separaten Tracking-Auditor-Browser-Extension). Wie Parser, Vendor-Library und die Schwesterprojekte abgeglichen werden, steht in [abgleich/README.md](abgleich/README.md). Abgedeckt sind 17 Dienste: GA4, Meta, Microsoft UET, TikTok, Pinterest, Google Ads, Floodlight, LinkedIn, Reddit, Snapchat, HubSpot, Criteo, Taboola, Outbrain, Awin, OpenAI, JENTIS -- damit derselbe Umfang wie im DevTools-Panel der Extension. Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar, Piwik PRO, Matomo, Seznam SEM) werden ueber `tracking-vendors.json` als Praesenz erkannt.
+Die PII-/Event-Erkennung nutzt die vendored Parser unter `pii-lib/` (Snapshot aus der separaten Tracking-Auditor-Browser-Extension). Wie Parser, Vendor-Library und die Schwesterprojekte abgeglichen werden, steht in [abgleich/README.md](abgleich/README.md). Abgedeckt sind 18 Dienste: GA4, Meta, Microsoft UET, TikTok, Pinterest, Google Ads, Floodlight, LinkedIn, Reddit, Snapchat, HubSpot, Criteo, Taboola, Outbrain, Awin, OpenAI, Seznam SEM, JENTIS -- damit derselbe Umfang wie im DevTools-Panel der Extension. Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar, Piwik PRO, Matomo) werden ueber `tracking-vendors.json` als Praesenz erkannt.
 
 Vier Parser (GA4, Meta, Google Ads, UET) bekommen zusaetzlich die URL der auditierten Seite und erkennen damit **First-Party-Transporte per eTLD+1-Vergleich**. Ohne diese Angabe kann kein Request als `first-party` gelten -- eine Klassifikation nach blosser URL-Form wuerde sonst Google-eigene Hosts wie `stats.g.doubleclick.net` faelschlich als eigenes Setup ausweisen.
 
@@ -422,6 +422,9 @@ Ein geschwaerztes HAR laesst sich mit `flow-analyze.js` erneut auswerten: Das Fe
 Inhalte der Website sind im Report maskiert (kein HTML, keine eingeschleusten Bilder oder Linktexte, keine zerlegten Tabellen) und begrenzt: dataLayer 20.000 Zeichen je Eintrag und 200.000 je Abschnitt, localStorage 200 Zeilen, Request-Bodies im HAR 1 MB. Kuerzungen sind vermerkt. `--project` muss unter `reports/` liegen, Unterordner sind erlaubt.
 
 ## Changelog
+
+### 2026-12-29 -- Seznam SEM: Events, Werte, Nutzerdaten
+`pii-lib/` liest jetzt auch Seznam Event Measurement (Parser aus der Extension, Beitrag von František Bujnovský). Unter **Requests je Dienst** und im Flow-Report stehen damit die Events aus dem POST-Body, Wert, Bestellnummer, Artikel, Nutzerdaten samt Hash-Status und das Consent-Signal. Bisher war SEM nur an der URL erkennbar.
 
 ### 2026-12-25 -- Parser aus der Extension uebernommen
 - **Meta:** Unverschluesselt gesendete Nutzerdaten (z.B. `ud[em]=name@example.com`) erscheinen als "Klartext", bisher als "gehasht". Leere Felder zaehlen nicht mehr als Nutzerdaten.

@@ -1,7 +1,8 @@
 // Hash-Status und Verdichtung der Nutzerdaten: Diese Angaben sind Datenschutz-Aussagen im Report.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseRequestsAsync, piiFromRecord, hashLabel } from '../pii-lib/index.js';
+import { readFileSync } from 'node:fs';
+import { parseRequestsAsync, piiFromRecord, hashLabel, accountId } from '../pii-lib/index.js';
 import { newServiceMap, collectServiceRecords, formatServiceTable, enhancedConversionsFrom } from '../lib/service-records.js';
 
 const SEITE = 'https://www.example.com/';
@@ -61,4 +62,22 @@ test('hashLabel: Meta-Klartext wird gemeldet, auch neben einer Maske', async () 
   assert.equal(await meta(`ud[em]=max@example.com&ud[ph]=${hash}`), 'teils Klartext');
   assert.equal(await meta(`ud[em]=${hash}&cud[em]=***@*******.***`), 'gehasht');
   assert.equal(await meta('cud[em]=***@*******.***'), null);
+});
+
+test('Seznam SEM: Purchase mit Wert, Bestellung, Artikel, Nutzerdaten und Consent', async () => {
+  const { requests } = JSON.parse(readFileSync(new URL('../abgleich/referenz-requests.json', import.meta.url), 'utf-8'));
+  const { url, body } = requests.find(r => r.id === 'seznam-sem-purchase');
+  const zeile = async (postData) => {
+    const services = newServiceMap();
+    await collectServiceRecords([{ url, postData, phase: 'post-accept' }], SEITE, services);
+    return formatServiceTable(services);
+  };
+  assert.match(await zeile(body), /\| Purchase \| 1× \(CZK\) \| 1 \| 1 \| E-Mail, Telefon, Name \(gehasht\) \| granted \|/);
+
+  const gemischt = JSON.parse(body);
+  gemischt.consent_mode = { ad_storage: 'denied', analytics_storage: 'granted' };
+  assert.match(await zeile(JSON.stringify(gemischt)), /\| adStorage=denied analyticsStorage=granted \|/);
+
+  const [rec] = await parseRequestsAsync(url, body, SEITE);
+  assert.equal(accountId(rec), 'abc123def456ghi789jkl012');
 });

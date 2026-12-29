@@ -118,7 +118,7 @@ export const EXPECTED_ALGO = {
   ga4: ['sha256'], meta: ['sha256'], uet: ['sha256'], tiktok: ['sha256'],
   pinterest: ['md5', 'sha1', 'sha256'], googleads: ['sha256'],
   linkedin: ['sha256'], reddit: ['sha256'], snapchat: ['sha256'],
-  openai: ['sha256'],
+  openai: ['sha256'], seznam: ['sha256'],
 };
 
 // Display label for a detected algo. null (plaintext) is stated plainly, not

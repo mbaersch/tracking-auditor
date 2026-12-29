@@ -90,9 +90,9 @@ Ausgabe: `reports/<project>/delta-<ts>.md`. **Mit Read lesen** und bewertet zusa
 
 ### Datengrundlage
 
-- PII/Event-Erkennung: vendored Parser unter `pii-lib/` fuer 17 Dienste (GA4, Meta, Microsoft UET, TikTok, Pinterest, Google Ads, Floodlight, LinkedIn, Reddit, Snapchat, HubSpot, Criteo, Taboola, Outbrain, Awin, OpenAI, JENTIS) -- Snapshot aus der separaten Tracking-Auditor-Browser-Extension, gleicher Umfang wie deren DevTools-Panel.
+- PII/Event-Erkennung: vendored Parser unter `pii-lib/` fuer 18 Dienste (GA4, Meta, Microsoft UET, TikTok, Pinterest, Google Ads, Floodlight, LinkedIn, Reddit, Snapchat, HubSpot, Criteo, Taboola, Outbrain, Awin, OpenAI, Seznam SEM, JENTIS) -- Snapshot aus der separaten Tracking-Auditor-Browser-Extension, gleicher Umfang wie deren DevTools-Panel.
 - Ein Request kann **mehrere Events** liefern (OpenAI batcht mehrere Events in einen POST). Jedes wird einzeln ausgewertet, damit im Batch mitgeschickte Identifier nicht verloren gehen.
-- Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar, Piwik PRO, Matomo, Seznam SEM): Praesenz-Erkennung ueber `tracking-vendors.json`.
+- Dienste ohne dedizierten Parser (GTM, Google Tag, AdSense, Clarity, Hotjar, Piwik PRO, Matomo): Praesenz-Erkennung ueber `tracking-vendors.json`.
 - Transport `first-party` beruht auf einem eTLD+1-Vergleich gegen die Shop-URL. Bei gefilterten HARs (nur Vendor-Requests, kein HTML-Dokument) raet `inferSiteUrl` den Host falsch -- dann ist die Transport-Spalte nicht belastbar. In dem Fall `--url` explizit setzen.
 - `REDACTED` und `redacted@example.invalid` in Report und HAR sind Platzhalter: Dort wurde Klartext gesendet, das Tool hat ihn nach der Auswertung geschwaerzt.
 

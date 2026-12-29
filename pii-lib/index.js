@@ -25,6 +25,7 @@ import { parseTaboolaRequest } from './taboola.js';
 import { parseOutbrainRequest } from './outbrain.js';
 import { parseAwinRequest } from './awin.js';
 import { parseOpenAiRequest } from './openai.js';
+import { parseSeznamRequest } from './seznam.js';
 import { parseJentisRequest } from './jentis.js';
 
 // Reihenfolge wie im Extension-Panel -- sie ist Teil der Klassifikation, nicht
@@ -48,6 +49,7 @@ export const PARSERS = [
   { id: 'outbrain', parse: parseOutbrainRequest },
   { id: 'awin', parse: parseAwinRequest },
   { id: 'openai', parse: parseOpenAiRequest },
+  { id: 'seznam', parse: parseSeznamRequest },
   // Erkennung am Body, nicht an der URL (zufaellige Subdomain je Instanz); ein Record
   // je Event- bzw. Consent-Dokument.
   { id: 'jentis', parse: parseJentisRequest },
@@ -71,6 +73,7 @@ export const PROVIDER_LABEL = {
   outbrain: 'Outbrain Pixel',
   awin: 'Awin Affiliate',
   openai: 'OpenAI Pixel',
+  seznam: 'Seznam Event Measurement (SEM)',
   jentis: 'JENTIS',
 };
 
@@ -151,6 +154,6 @@ export function eventName(rec) {
 
 // Best-effort Konto-/Tag-ID.
 export function accountId(rec) {
-  return rec.accountId || rec.tid || rec.id || rec.ti || rec.code || rec.convId || rec.pixelId || rec.pid
+  return rec.accountId || rec.tid || rec.id || rec.ti || rec.code || rec.convId || rec.pixelId || rec.pid || rec.semId
     || (rec.provider === 'jentis' ? rec.account : null) || null;
 }
