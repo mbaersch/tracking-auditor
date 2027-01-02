@@ -7,6 +7,7 @@
  */
 
 import { openOverlay, askOverlay, evaluateUntilDone } from './lib/overlay.js';
+import { visibleFrames, findVisible, waitForVisible, countMatches } from './lib/frames.js';
 
 // ── Bausteine ────────────────────────────────────────────────────────────────
 
@@ -49,6 +50,7 @@ export function showRejectChoice(page) {
 
 export async function showSelectorResult(page, result, label) {
   const details = [
+    result.inFrame && 'Liegt in einem iframe',
     result.id && `ID: ${result.id}`,
     result.tag && `Tag: <${result.tag}>`,
     result.text && `Text: "${result.text}"`,
@@ -97,7 +99,7 @@ export async function showTextInput(page, label, { placeholder = 'z.B. #btn-acce
         if (!selector) return overlay.update(tree('', 'Bitte Selektor eingeben'));
         let count = 0;
         let error = '';
-        try { count = await page.locator(selector).count(); } catch (err) { error = ` (${err.message.split('\n')[0]})`; }
+        try { count = await countMatches(page, selector); } catch (err) { error = ` (${err.message.split('\n')[0]})`; }
         if (!count) return overlay.update(tree(selector, `Kein Element gefunden${error}`));
         if (action === 'use') return resolve(selector);
         return overlay.update(tree(selector, count > 1 && firstOnly
@@ -169,8 +171,9 @@ function describeNextClick(stableAttrs) {
         path.unshift(CSS.escape(node.localName) + (twins.length > 1 ? `:nth-of-type(${twins.indexOf(node) + 1})` : ''));
       }
       candidates.push(['body', ...path].join(' > '));
+      const usable = candidates.filter(unique);
       resolve({
-        selector: candidates.find(unique) ?? candidates.at(-1),
+        selectors: usable.length ? usable : candidates.slice(-1),
         interactive: el.matches('button, a, input, select, [role="button"]'),
         id: el.id || null,
         stableDataAttr,
@@ -183,8 +186,41 @@ function describeNextClick(stableAttrs) {
   });
 }
 
-/** @returns {Promise<object>} Angaben zum naechsten angeklickten Element der Seite */
-export const waitForClick = (page) => evaluateUntilDone(page, describeNextClick, STABLE_DATA_ATTRS);
+/**
+ * Wartet auf den naechsten Klick im Dokument der Seite oder in einem iframe.
+ * @returns {Promise<object>} Angaben zum Element. `selector` ist im Klick-Dokument eindeutig; bei
+ *   einem iframe (`inFrame`) trifft er auch sonst nirgends, denn der Audit sucht im Hauptdokument
+ *   zuerst. Gibt es keinen solchen Selektor, ist er null.
+ */
+export async function waitForClick(page) {
+  let listen;
+  const inFrame = new Promise((resolve) => {
+    // Ein iframe kann jederzeit dazukommen oder neu laden, sein Dokument braucht dann einen neuen Listener.
+    listen = (frame) => {
+      if (frame === page.mainFrame()) return;
+      frame.evaluate(describeNextClick, STABLE_DATA_ATTRS).then(result => resolve({ frame, result }), () => {});
+    };
+    page.on('frameattached', listen);
+    page.on('framenavigated', listen);
+    page.frames().forEach(listen);
+  });
+  try {
+    const { frame, result } = await Promise.race([
+      evaluateUntilDone(page, describeNextClick, STABLE_DATA_ATTRS).then(r => ({ result: r })),
+      inFrame,
+    ]);
+    const { selectors, ...info } = result;
+    if (!frame) return { ...info, selector: selectors[0], inFrame: false };
+    const others = (await visibleFrames(page)).filter(f => f !== frame);
+    for (const selector of selectors) {
+      if (!await findVisible(page, selector, others)) return { ...info, selector, inFrame: true };
+    }
+    return { ...info, selector: null, inFrame: true };
+  } finally {
+    page.off('frameattached', listen);
+    page.off('framenavigated', listen);
+  }
+}
 
 /**
  * Floating prompt that captures the next click on the page.
@@ -271,15 +307,25 @@ async function setTools(page, tools, onTool) {
   return bar.overlay;
 }
 
-/** Automatischer Klick, dem die Leiste und ihre Buttons nicht im Weg stehen. */
-export async function clickPage(page, selector, { timeout }) {
+/**
+ * Automatischer Klick, dem die Leiste und ihre Buttons nicht im Weg stehen.
+ * @param {object} button  Playwright-Locator
+ */
+export async function clickPage(page, button, { timeout }) {
   const overlay = statusBars.get(page)?.overlay;
   await overlay?.clickThrough(true);
   try {
-    await page.locator(selector).first().click({ timeout });
+    await button.click({ timeout });
   } finally {
     await overlay?.clickThrough(false);
   }
+}
+
+/** Wie clickPage, fuer einen Button des Consent-Banners: wartet auf ihn und findet ihn auch in iframes. */
+export async function clickBanner(page, selector, { timeout }) {
+  const hit = await waitForVisible(page, selector, timeout);
+  if (!hit) throw new Error(`Kein sichtbarer Button fuer ${selector}`);
+  await clickPage(page, hit.button, { timeout });
 }
 
 /**

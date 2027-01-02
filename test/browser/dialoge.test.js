@@ -91,7 +91,7 @@ test('Statusleiste verdeckt kein Banner am oberen Rand', { timeout: 30_000 }, as
     let uebernommen = false;
     await showCMPOverride(page, 'Test-CMP', () => { uebernommen = true; });
     await page.click('#links', { timeout: 1000 });
-    await clickPage(page, '#rechts', { timeout: 1000 });
+    await clickPage(page, page.locator('#rechts'), { timeout: 1000 });
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('button')].map(b => b.dataset.ok)), ['1', '1']);
 
     await page.reload();

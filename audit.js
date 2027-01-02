@@ -32,11 +32,12 @@ import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import {
   showStatusBar, updateStatusBar, enableCMPSelect, showCMPOverride,
-  moveStatusBar, clickPage, showEcomStepPrompt, showEcomClickWait, showConsentCard,
+  moveStatusBar, clickPage, clickBanner, showEcomStepPrompt, showEcomClickWait, showConsentCard,
 } from './browser-ui.js';
 import {
   getHostname, getSiteDomain, truncate, matchRequest, analyzeRequests, mergeSST,
 } from './lib/tracking-classify.js';
+import { waitForVisible } from './lib/frames.js';
 import { rejectMode, directRejectSelector, findCMPKey, scanCMPs, pickCMP } from './lib/cmp.js';
 import { createCollector } from './lib/collector.js';
 import { consentTransition, fullyGranted, withGcs } from './lib/consent-mode.js';
@@ -2032,9 +2033,9 @@ if (isMainModule) (async () => {
   let acceptTried; // Beginn des letzten automatischen Klickversuchs, Ersatz fuer einen nicht gemeldeten Klick
   if (cmp && !manualOverride) {
     try {
-      await page1.locator(cmp.accept).first().waitFor({ state: 'visible', timeout: 5000 });
+      if (!await waitForVisible(page1, cmp.accept, 5000)) throw new Error('Accept-Button nicht sichtbar');
       acceptTried = Date.now();
-      await clickPage(page1, cmp.accept, { timeout: 10000 });
+      await clickBanner(page1, cmp.accept, { timeout: 10000 });
       acceptClicked = true;
       console.log('  Accept-Button geklickt');
       await updateStatusBar(page1, 'Phase 2', 'Post-Accept – Accept geklickt, sammle Daten...', '');
@@ -2045,7 +2046,7 @@ if (isMainModule) (async () => {
       await page1.waitForTimeout(2000);
       try {
         acceptTried = Date.now();
-        await clickPage(page1, cmp.accept, { timeout: 5000 });
+        await clickBanner(page1, cmp.accept, { timeout: 5000 });
         acceptClicked = true;
         console.log('  Accept-Button nach Scroll geklickt');
       } catch { /* still failed */ }
@@ -2308,7 +2309,7 @@ if (isMainModule) (async () => {
           if (problem) console.error(`    FEHLER: Seite nicht geladen: ${problem}`);
         } else if (step.type === 'click') {
           try {
-            await clickPage(page1, step.value, { timeout: 10000 });
+            await clickPage(page1, page1.locator(step.value).first(), { timeout: 10000 });
           } catch (err) {
             problem = `Klick auf ${step.value} fehlgeschlagen`;
             console.error(`    FEHLER: ${problem}: ${err.message}`);
@@ -2402,9 +2403,7 @@ if (isMainModule) (async () => {
       // Scroll-Retry: CMP-Banner muss sichtbar sein vor Reject-Klick
       const directSelector = directRejectSelector(cmp);
       const rejectFirstSelector = cmp.rejectSteps?.[0] || directSelector;
-      try {
-        await page2.locator(rejectFirstSelector).first().waitFor({ state: 'visible', timeout: 3000 });
-      } catch {
+      if (!await waitForVisible(page2, rejectFirstSelector, 3000)) {
         console.log('  CMP-Banner nicht sichtbar, versuche Scroll...');
         await page2.evaluate(() => window.scrollBy(0, 400));
         await page2.waitForTimeout(2000);
@@ -2415,7 +2414,7 @@ if (isMainModule) (async () => {
       if (directSelector) {
         try {
           rejectTried = Date.now();
-          await clickPage(page2, directSelector, { timeout: 5000 });
+          await clickBanner(page2, directSelector, { timeout: 5000 });
           rejectClicked = true;
           console.log('  Reject-Button geklickt');
           await updateStatusBar(page2, 'Phase 4', 'Post-Reject – Reject geklickt, sammle Daten...', '');
@@ -2428,11 +2427,11 @@ if (isMainModule) (async () => {
       if (!rejectClicked && cmp.rejectSteps && cmp.rejectSteps.length === 2) {
         try {
           console.log('  Reject nicht direkt gefunden, versuche Two-Step...');
-          await clickPage(page2, cmp.rejectSteps[0], { timeout: 5000 });
+          await clickBanner(page2, cmp.rejectSteps[0], { timeout: 5000 });
           console.log(`  Step 1 geklickt (${cmp.rejectSteps[0]})`);
           await page2.waitForTimeout(2000);
           rejectTried = Date.now();
-          await clickPage(page2, cmp.rejectSteps[1], { timeout: 5000 });
+          await clickBanner(page2, cmp.rejectSteps[1], { timeout: 5000 });
           rejectClicked = true;
           console.log(`  Step 2 geklickt (${cmp.rejectSteps[1]})`);
         } catch (err) {

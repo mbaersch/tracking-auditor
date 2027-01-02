@@ -14,6 +14,7 @@
  *
  * Oeffnet einen sichtbaren Browser und wartet auf den Klick auf Accept, dann auf Reject.
  * Jeder Selektor wird auf einer frisch geladenen Seite geprueft, bevor er gespeichert wird.
+ * Buttons in iframes werden wie alle anderen angeklickt.
  * Buttons im Shadow DOM lassen sich nicht per Klick erfassen, dort wird der Selektor eingegeben.
  */
 
@@ -27,6 +28,7 @@ import {
   showTextInput, showConfirm, showCMPMatch, showCMPNameInput, showRejectChoice, showShadowDomHint, waitForClick,
 } from './browser-ui.js';
 import { cmpKey, findCMPKey, scanCMPs } from './lib/cmp.js';
+import { waitForVisible, countMatches, surroundingIds } from './lib/frames.js';
 import { openPage } from './lib/page-load.js';
 import { errorText } from './lib/overlay.js';
 import { redactText } from './lib/redact.js';
@@ -97,7 +99,7 @@ const terminalUI = {
   },
   async confirmClick(_page, result) {
     console.log(`\n✓ Klick erfasst: ${result.selector}`);
-    console.log(`  Tag: ${result.tag} | Text: ${result.text ?? '—'} | Klassen: ${result.classes ?? '—'} | Data-Attribute: ${result.allDataAttrs.join(', ') || '—'}`);
+    console.log(`  ${result.inFrame ? 'Im iframe | ' : ''}Tag: ${result.tag} | Text: ${result.text ?? '—'} | Klassen: ${result.classes ?? '—'} | Data-Attribute: ${result.allDataAttrs.join(', ') || '—'}`);
     return !/^n/i.test(await prompt('  Verwenden? [J/n] '));
   },
   async selector(page, label, { shadowDom, firstOnly = true } = {}) {
@@ -105,7 +107,7 @@ const terminalUI = {
     for (;;) {
       const input = await prompt(`  ${label}-Selektor: `);
       if (!input) continue;
-      const count = await page.locator(input).count().catch(() => 0);
+      const count = await countMatches(page, input).catch(() => 0);
       if (!count) { console.log('  ✗ Kein Element gefunden oder Selektor ungueltig.'); continue; }
       if (count === 1 || !firstOnly) return input;
       if (await yes(`  ⚠ ${count} Elemente gefunden, geklickt wird das erste. Trotzdem verwenden?`)) return input;
@@ -147,19 +149,19 @@ async function withFreshPage(fn) {
   }
 }
 
-/** Sichtbar wie im Audit: erster Treffer, bei Bedarf nach Scrollen. */
-async function isVisible(page, selector) {
-  const button = page.locator(selector).first();
-  const appears = (timeout) => button.waitFor({ state: 'visible', timeout }).then(() => true, () => false);
-  if (await appears(4000)) return true;
+/** Sucht den Button wie der Audit: erster Treffer, auch in iframes, bei Bedarf nach Scrollen. */
+async function findButton(page, selector) {
+  const hit = await waitForVisible(page, selector, 4000);
+  if (hit) return hit;
   await page.evaluate(() => window.scrollBy(0, 400));
-  return appears(3000);
+  return waitForVisible(page, selector, 3000);
 }
 
 /** Oeffnet die zweite Ebene des Banners. */
 const openLayer = (selector) => async (page) => {
-  await isVisible(page, selector);
-  await page.locator(selector).first().click({ timeout: 10000 });
+  const hit = await findButton(page, selector);
+  if (!hit) throw new Error(`Der Button fuer die zweite Ebene ist nicht sichtbar: ${selector}`);
+  await hit.button.click({ timeout: 10000 });
   await page.waitForTimeout(2000);
 };
 const nothing = async () => {};
@@ -181,6 +183,10 @@ async function learnButton(label, { prepare = nothing, allowNone = false } = {})
     const result = await ui.click(page, label, { allowNone });
     if (result?.none) return result;
     if (!result?.interactive) return { shadowDom: true };
+    if (!result.selector) {
+      await ui.message(page, `Der ${label}-Button liegt in einem iframe, und jeder Selektor dafuer trifft auch etwas ausserhalb. Bitte einen eindeutigen Selektor eingeben.`);
+      return {};
+    }
     return await ui.confirmClick(page, result, label) ? { selector: result.selector } : {};
   });
   if (clicked.none) return clicked;
@@ -189,7 +195,7 @@ async function learnButton(label, { prepare = nothing, allowNone = false } = {})
   return withFreshPage(async (page) => {
     await prepare(page);
     const { selector } = clicked;
-    if (await isVisible(page, selector)) return { selector, shadowDom: false };
+    if (await findButton(page, selector)) return { selector, shadowDom: false };
     console.log(`  ⚠ ${selector} trifft nach dem Neuladen keinen sichtbaren Button`);
     await ui.message(page, `Der Selektor "${selector}" trifft nach dem Neuladen keinen sichtbaren Button. Er aendert sich vermutlich bei jedem Aufruf. Bitte einen stabilen Selektor eingeben.`);
     return { selector: await ui.selector(page, label), shadowDom: false };
@@ -216,19 +222,8 @@ async function learnReject(accept) {
   return { reject: null };
 }
 
-/** IDs der Elemente um den Accept-Button, von innen nach aussen, auch ueber Shadow-Grenzen. */
-function surroundingIds(page, selector) {
-  return page.locator(selector).first().evaluate((el) => {
-    const ids = [];
-    for (let node = el.parentNode; node && node !== document.body; node = node.parentNode ?? node.host) {
-      if (node.id) ids.push(`#${CSS.escape(node.id)}`);
-    }
-    return ids;
-  }).catch(() => []);
-}
-
-async function learnDetect(page, acceptSelector) {
-  const [suggestion, ...others] = await surroundingIds(page, acceptSelector);
+async function learnDetect(page, accept) {
+  const [suggestion, ...others] = accept ? await surroundingIds(accept).catch(() => []) : [];
   if (suggestion) {
     const more = others.length ? `\nWeitere: ${others.join(', ')}` : '';
     if (await ui.confirm(page, `Detect-Selektor "${suggestion}" verwenden?${more}`)) return [suggestion];
@@ -259,7 +254,7 @@ async function learn() {
   const { reject, acceptOnly, rejectSteps } = await learnReject(accept);
 
   await withFreshPage(async (page) => {
-    await isVisible(page, accept.selector);
+    const acceptButton = await findButton(page, accept.selector);
 
     for (const match of await scanCMPs(page, library)) {
       console.log(`\n  Passender Eintrag: ${match.name} (${match.key})`);
@@ -269,7 +264,7 @@ async function learn() {
       }
     }
 
-    const detect = await learnDetect(page, accept.selector);
+    const detect = await learnDetect(page, acceptButton);
     const { name, priority } = cmpFlag ? { name: cmpFlag.trim() } : await askName(page);
 
     const known = findCMPKey(library, name);

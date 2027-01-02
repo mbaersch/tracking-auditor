@@ -41,12 +41,13 @@ test('--cmp findet jeden Eintrag ueber Schluessel und Anzeigenamen', () => {
 });
 
 test('Zuordnung: detect vor blossem Accept-Treffer, dann priority', async () => {
-  const seite = (...treffer) => ({
-    locator: (s) => {
-      if (s === '!!') throw new Error('ungueltig');
-      return { first: () => ({ isVisible: async () => treffer.includes(s) }), count: async () => Number(treffer.includes(s)) };
-    },
-  });
+  const seite = (...treffer) => {
+    const frame = {
+      parentFrame: () => null,
+      locator: (s) => ({ first: () => ({ isVisible: async () => treffer.includes(s) }), count: async () => Number(treffer.includes(s)) }),
+    };
+    return { mainFrame: () => frame, frames: () => [frame] };
+  };
   const lib = {
     auffang: { name: 'Auffang', accept: '.allow', detect: ['.banner'], priority: 9 },
     ohne: { name: 'Ohne detect', accept: '.allow', detect: [], priority: 1 },

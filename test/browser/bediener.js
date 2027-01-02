@@ -5,7 +5,7 @@
 // Skript geladen: arbeitet die Schritte aus BEDIENUNG (JSON) im zuletzt geoeffneten Tab ab:
 //   { warte: 'Text' }     bis eine Einblendung diesen Text zeigt
 //   { karte: 'Text' }     Button mit diesem Text in Karte, Dialog oder Statusleiste
-//   { seite: '#sel' }     Klick auf ein Element der Seite
+//   { seite: '#sel' }     Klick auf ein Element der Seite, mit rahmen: '#iframe' in diesem iframe
 //   { tippe: 'text' }     Tastatureingabe
 //   { oeffne: '/pfad' }   Navigation im Tab
 //   { schliesse: true }   Tab schliessen
@@ -72,15 +72,16 @@ if (schritte.length) {
     };
     return browser;
   };
-  const bediene = async ({ warte, karte, seite, tippe, oeffne, schliesse }) => {
+  const bediene = async ({ warte, karte, seite, rahmen, tippe, oeffne, schliesse }) => {
     const tab = tabs.filter(t => !t.isClosed()).at(-1);
     if (!tab) throw new Error('kein Tab');
     if (warte && !(await kartenText(tab)).includes(warte)) throw new Error('noch nicht da');
     if (karte) await klickeKarte(tab, karte, { timeout: 1000 });
     if (seite) {
       // Nur das Warten wiederholen: Ein Klick mit knappem Timeout kann trotz Fehler schon gewirkt haben.
-      await tab.click(seite, { timeout: 1000, trial: true });
-      await tab.click(seite);
+      const ziel = (rahmen ? tab.frameLocator(rahmen) : tab).locator(seite);
+      await ziel.click({ timeout: 1000, trial: true });
+      await ziel.click();
     }
     if (tippe) await tab.keyboard.type(tippe);
     if (oeffne) await tab.goto(new URL(oeffne, tab.url()).href);

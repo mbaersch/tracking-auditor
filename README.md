@@ -79,7 +79,7 @@ node learn.js --url https://example.com --cmp "Usercentrics"
 3. Das Script ermittelt einen Selektor, der nur diesen Button trifft, und zeigt ihn zur Bestaetigung an. Danach prueft es ihn auf der neu geladenen Seite: Wechselt z.B. eine ID bei jedem Aufruf, fragt es nach einem stabilen Selektor
 
 ![learn.js: Erkannter Selektor zur Bestaetigung](images/learn-selector-result.png)
-4. Bei Shadow DOM CMPs: schwebende Hint-Card (kein Overlay) -- Seite bleibt fuer DevTools zugaenglich, Selektor wird manuell eingegeben und live validiert
+4. Liegt der Banner in einem iframe, wird er genauso angeklickt. Bei Shadow DOM CMPs: schwebende Hint-Card (kein Overlay) -- Seite bleibt fuer DevTools zugaenglich, Selektor wird manuell eingegeben und live validiert
 
 ![learn.js: Shadow DOM Hint Card](images/learn-shadow-dom-hint.png)
 5. Frisches Browserfenster ohne Cookies, dann Reject-Button. Bei Shadow DOM wird interaktiv gefragt, ob der Reject-Button direkt sichtbar ist oder ein Zwischenschritt noetig ist (Two-Step). Bietet der Banner keine Ablehnung an, das per **Keine Ablehnung möglich** bestaetigen: Der Eintrag bekommt `"reject": null` und `"acceptOnly": true`
@@ -147,7 +147,7 @@ Eine rote Status Bar im Browser zeigt den aktuellen Fortschritt in Echtzeit. Sie
 
 ![CMP erkannt: Statusbar-Bestaetigung](images/cmp-detected.png)
 
-1. **CMP-Erkennung** -- Alle Eintraege der Bibliothek werden gleichzeitig geprueft: Der Accept-Button muss sichtbar sein und, falls hinterlegt, ein `detect`-Selektor treffen. Bei mehreren Treffern gewinnt der mit `detect`-Treffer, dann die kleinere `priority`. Ohne Treffer scrollt der Audit etwas und prueft noch einmal, danach laesst sich die CMP in der Status Bar auswaehlen oder in den manuellen Modus wechseln.
+1. **CMP-Erkennung** -- Alle Eintraege der Bibliothek werden gleichzeitig geprueft: Der Accept-Button muss auf der Seite oder in einem sichtbaren iframe zu sehen sein und, falls hinterlegt, ein `detect`-Selektor treffen. Bei mehreren Treffern gewinnt der mit `detect`-Treffer, dann die kleinere `priority`. Ohne Treffer scrollt der Audit etwas und prueft noch einmal, danach laesst sich die CMP in der Status Bar auswaehlen oder in den manuellen Modus wechseln.
 2. **Pre-Consent** -- dataLayer, Third-Party-Requests, Consent Mode (gcs/gcd), Cookies, localStorage, SST-Erkennung
 2b. **Deep Analysis** (nach jeder Phase, sofern nicht `--no-payload-analysis`) -- CSP-Violations sammeln (blockierte Tracking-Requests), Stape Custom Loader Transport dekodieren (Base64-codierte Google-URLs; beim Loader v2.1 zusaetzlich per XOR verschleiert, Schluessel aus dem Dateinamen), TAGGRS Custom Loader Transport erkennen (AES-verschluesselter Envelope -- nur Existenznachweis, keine Entschluesselung), Enhanced Conversions / Dynamic Remarketing / Meta CAPI aus Request-Payloads erkennen
 3. **Post-Accept** -- CMP Accept klicken, Diffs gegenueber Pre-Consent erfassen
@@ -389,7 +389,7 @@ Bei jedem Push und Pull Request laufen in GitHub Actions (`.github/workflows/tes
 | Job | Befehl | Was geprueft wird |
 |---|---|---|
 | `tests` | `npm test` | Klassifizierung, Tunnel-, CSP- und Consent-Auswertung, Regeln fuer `cmp-library.json`, dazu Report-Baselines: synthetische Requests (aus `abgleich/referenz-requests.json`) durchlaufen die Analyse von Audit, Vergleich und Flow-Vergleich, der Markdown-Report wird mit `test/baselines/*.md` verglichen. Dazu Schwaerzung und Maskierung. Ohne Browser. |
-| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Phasen-Grenze am Klick, Ladefehler, CMP einlernen, gueltige Selektoren in der CMP-Bibliothek, Flow-Recorder, Report und HAR ohne Geheimnisse. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
+| `browser` | `npm run test:browser` | Echte Laeufe gegen die Seiten in `test-pages/`, ausgeliefert von `test-pages/server.mjs`: Audit mit CMP-Auto-Erkennung (Fakecentrics), Accept/Reject-Klick und CSP-Blockaden im Report, Banner ohne Ablehnung, Phasen-Grenze am Klick, Ladefehler, CMP einlernen, Banner in iframes, gueltige Selektoren in der CMP-Bibliothek, Flow-Recorder, Report und HAR ohne Geheimnisse. Braucht Playwright und unter Linux ein virtuelles Display (`xvfb-run`). |
 | `abgleich` | siehe [abgleich/README.md](abgleich/README.md) | Dienst-Erkennung gegen Extension, EC Data Validator und Stage in a Box |
 
 Aendert sich ein Report gewollt, die Baselines mit `npm run test:baseline` neu schreiben und den Diff unter `test/baselines/` pruefen, bevor er committet wird. Eine Aenderung an den Referenz-Requests des Abgleichs veraendert auch die Baselines.
@@ -422,6 +422,11 @@ Ein geschwaerztes HAR laesst sich mit `flow-analyze.js` erneut auswerten: Das Fe
 Inhalte der Website sind im Report maskiert (kein HTML, keine eingeschleusten Bilder oder Linktexte, keine zerlegten Tabellen) und begrenzt: dataLayer 20.000 Zeichen je Eintrag und 200.000 je Abschnitt, localStorage 200 Zeilen, Request-Bodies im HAR 1 MB. Kuerzungen sind vermerkt. `--project` muss unter `reports/` liegen, Unterordner sind erlaubt.
 
 ## Changelog
+
+### 2027-01-02 -- Consent-Banner in iframes
+- CMPs, die ihren Banner in einem iframe zeigen (z.B. Sourcepoint), werden jetzt erkannt und im Audit automatisch bedient, auch wenn das iframe von einer fremden Domain kommt oder die zweite Ebene in einem weiteren iframe liegt. Bisher blieb nur der manuelle Modus.
+- Versteckte iframes zaehlen nicht. Treffer in iframes gelten nur mit passendem `detect`-Selektor (im iframe oder in der Seite darum), weil iframes auch Anzeigen und fremde Widgets enthalten.
+- **`learn.js`** erfasst Klicks in iframes und speichert dafuer nur Selektoren, die ausserhalb nichts treffen.
 
 ### 2026-12-29 -- Seznam SEM: Events, Werte, Nutzerdaten
 `pii-lib/` liest jetzt auch Seznam Event Measurement (Parser aus der Extension, Beitrag von František Bujnovský). Unter **Requests je Dienst** und im Flow-Report stehen damit die Events aus dem POST-Body, Wert, Bestellnummer, Artikel, Nutzerdaten samt Hash-Status und das Consent-Signal. Bisher war SEM nur an der URL erkennbar.
@@ -533,6 +538,8 @@ Die CMP-Bibliothek wuchs an einem Tag von **77 auf 122** Consent-Banner und CMPs
 - Start -- ~40 CMPs (initiale Library)
 
 ## Danke
+
+♥️ Danke an [Consent-O-Matic](https://github.com/cavi-au/Consent-O-Matic) (CAVI, Aarhus University, MIT-Lizenz): Die Browser-Erweiterung beantwortet Consent-Banner automatisch nach den eigenen Vorgaben. Ihre Regeln fuer Banner in iframes waren der Anstoss fuer die iframe-Unterstuetzung des Auditors.
 
 ♥️ Danke: Die Quelle für den Ausbau der CMP Bibliothek des Auditors von 77 auf 122 CMPs und Banner war eine von Joachim Nickel bereitgestellte CMP-Liste aus [exatics](https://www.exatics.de/).
 
